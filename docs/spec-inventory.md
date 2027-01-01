@@ -1,7 +1,7 @@
 # SpecLoupe — complete spec inventory
 
 Review of every value SpecLoupe collects and where it appears. Baseline:
-v0.1.4, after the A + B + C cleanup and the security hardening pass.
+v0.1.5, after the A + B + C cleanup, the security hardening pass and the collector accuracy fixes.
 
 Legend:
 
