@@ -111,7 +111,7 @@ need (`Address`, `Runtime Size`, `ROM Size`, `Asset Tag`, `SKU Number`, etc.).
 | `maxSpeed` | SMBIOS processors card | Duplicate of CPU max clock |
 | `currentSpeed` | SMBIOS processors card | Duplicate of CPU current clock |
 | `coreCount` / `threadCount` | SMBIOS processors card | Duplicate of CPU |
-| `l2Cache` / `l3Cache` | SMBIOS processors card | Installed size, resolved through the type 7 cache records |
+| `l2Cache` / `l3Cache` | SMBIOS processors card | Installed size, resolved through the type 7 cache records; L2 adds up P-core and E-core records on hybrid CPUs |
 
 ## 4. Memory (`Memory`)
 

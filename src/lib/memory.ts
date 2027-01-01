@@ -1,15 +1,15 @@
 import type { DimmInfo } from "./types";
 
 const UNITS: Record<string, number> = {
-  kb: 1024,
-  mb: 1024 ** 2,
-  gb: 1024 ** 3,
-  tb: 1024 ** 4,
+  k: 1024,
+  m: 1024 ** 2,
+  g: 1024 ** 3,
+  t: 1024 ** 4,
 };
 
-/** dmidecode prints "16 GB" or "8192 MB", both meaning binary units. */
+/** dmidecode prints "16 GB" or "16 GiB" depending on its version; both are binary units. */
 function moduleBytes(size: string | null): number | null {
-  const match = /^(\d+)\s*([kmgt]b)$/i.exec(size?.trim() ?? "");
+  const match = /^(\d+)\s*([kmgt])i?b$/i.exec(size?.trim() ?? "");
   return match ? Number(match[1]) * UNITS[match[2].toLowerCase()] : null;
 }
 

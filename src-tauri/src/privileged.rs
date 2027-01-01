@@ -6,7 +6,7 @@ use crate::collectors::storage;
 use crate::models::{
     DimmInfo, DmiInfo, DmiProcessor, DmiSection, KeyValue, PrivilegedInfo, SmartInfo,
 };
-use crate::util::{command_exists, is_root};
+use crate::util::{command_exists, is_root, parse_size_bytes};
 
 const HELPER_SCRIPT: &str = r#"set -u
 DMIDECODE="$(command -v dmidecode || true)"
@@ -267,7 +267,7 @@ fn processor_from(record: &DmiRecord, records: &[DmiRecord]) -> Option<DmiProces
         current_speed: field_value(record, "Current Speed"),
         core_count: field_value(record, "Core Count"),
         thread_count: field_value(record, "Thread Count"),
-        l2_cache: cache_size(record, "L2 Cache Handle", records),
+        l2_cache: l2_cache_size(record, records),
         l3_cache: cache_size(record, "L3 Cache Handle", records),
     })
 }
@@ -280,6 +280,30 @@ fn cache_size(processor: &DmiRecord, key: &str, records: &[DmiRecord]) -> Option
         .iter()
         .find(|record| record.dmi_type == 7 && record.handle.eq_ignore_ascii_case(&handle))?;
     field_value(cache, "Installed Size")
+}
+
+/// Hybrid CPUs get one L2 record per core type, but a processor can only link to one of
+/// them. With a single processor every L2 record belongs to it, so they are added up. This
+/// does not hold for L3, where firmware repeats the same shared cache for each core type.
+fn l2_cache_size(processor: &DmiRecord, records: &[DmiRecord]) -> Option<String> {
+    let linked = cache_size(processor, "L2 Cache Handle", records)?;
+    let level_2 = records
+        .iter()
+        .filter(|record| {
+            record.dmi_type == 7
+                && field_value(record, "Configuration")
+                    .is_some_and(|configuration| configuration.contains("Level 2"))
+        })
+        .collect::<Vec<_>>();
+    let processors = records.iter().filter(|record| record.dmi_type == 4).count();
+    if processors != 1 || level_2.len() < 2 {
+        return Some(linked);
+    }
+    let total = level_2
+        .iter()
+        .map(|record| parse_size_bytes(&field_value(record, "Installed Size")?))
+        .sum::<Option<u64>>()?;
+    Some(format!("{} MiB", total as f64 / (1024.0 * 1024.0)))
 }
 
 fn field_value(record: &DmiRecord, key: &str) -> Option<String> {
@@ -551,6 +575,53 @@ Memory Device
         assert_eq!(dmi.processors[0].l3_cache.as_deref(), Some("24 MB"));
         assert_eq!(dmi.processors[1].l2_cache, None);
         assert_eq!(dmi.processors[1].l3_cache, None);
+    }
+
+    /// Cache records of an i7-13620H (6 P-cores, 4 E-cores), as printed by dmidecode 3.7.
+    const HYBRID_CACHES: &str = "\
+Handle 0x0036, DMI type 7, 27 bytes
+Cache Information
+\tConfiguration: Enabled, Not Socketed, Level 2
+\tInstalled Size: 7680 KiB
+
+Handle 0x0037, DMI type 7, 27 bytes
+Cache Information
+\tConfiguration: Enabled, Not Socketed, Level 3
+\tInstalled Size: 24 MiB
+
+Handle 0x003A, DMI type 7, 27 bytes
+Cache Information
+\tConfiguration: Enabled, Not Socketed, Level 2
+\tInstalled Size: 2 MiB
+
+Handle 0x003B, DMI type 7, 27 bytes
+Cache Information
+\tConfiguration: Enabled, Not Socketed, Level 3
+\tInstalled Size: 24 MiB
+
+";
+
+    fn processor_record(handle: &str) -> String {
+        format!(
+            "Handle {handle}, DMI type 4, 48 bytes\nProcessor Information\n\
+             \tSocket Designation: U3E1\n\
+             \tL2 Cache Handle: 0x003A\n\tL3 Cache Handle: 0x003B\n\n"
+        )
+    }
+
+    #[test]
+    fn adds_up_l2_but_not_l3_across_core_types() {
+        let dmi = parse_dmi(&format!("{HYBRID_CACHES}{}", processor_record("0x003C")));
+        assert_eq!(dmi.processors[0].l2_cache.as_deref(), Some("9.5 MiB"));
+        assert_eq!(dmi.processors[0].l3_cache.as_deref(), Some("24 MiB"));
+    }
+
+    #[test]
+    fn does_not_pool_l2_between_sockets() {
+        let sockets = processor_record("0x003C") + &processor_record("0x003D");
+        let dmi = parse_dmi(&format!("{HYBRID_CACHES}{sockets}"));
+        assert_eq!(dmi.processors.len(), 2);
+        assert_eq!(dmi.processors[0].l2_cache.as_deref(), Some("2 MiB"));
     }
 
     #[test]

@@ -13,6 +13,9 @@ function modules(...sizes: Array<string | null>) {
 it("adds up populated modules in any dmidecode unit", () => {
   expect(installedMemory(modules("8 GB", "8192 MB"))).toBe(16 * GIB);
   expect(installedMemory(modules("16 GB", "No Module Installed"))).toBe(16 * GIB);
+  // dmidecode 3.7 prints IEC unit names.
+  expect(installedMemory(modules("No Module Installed", "8 GiB"))).toBe(8 * GIB);
+  expect(installedMemory(modules("8192 MiB", "8 GiB"))).toBe(16 * GIB);
 });
 
 it("is unknown without a complete module inventory", () => {
