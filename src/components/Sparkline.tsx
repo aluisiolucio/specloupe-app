@@ -77,7 +77,9 @@ export function Sparkline({
     }
     const first = points[0];
     const last = points[points.length - 1];
-    return `M${first[0].toFixed(2)} ${HEIGHT} ${linePath(points)} L${last[0].toFixed(2)} ${HEIGHT} Z`;
+    // The line starts with its own "M", which would begin a second outline here.
+    const line = linePath(points).replace("M", "L");
+    return `M${first[0].toFixed(2)} ${HEIGHT} ${line} L${last[0].toFixed(2)} ${HEIGHT} Z`;
   };
 
   return (
