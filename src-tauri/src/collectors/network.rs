@@ -3,6 +3,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use crate::collectors::gpu::clean_device_name;
 use crate::models::{NetAddress, NetInterface};
 use crate::util::{read_clean, read_link_path, read_trim, run_command, sorted_dir_names};
 
@@ -113,19 +114,9 @@ fn read_pci_names() -> HashMap<String, String> {
         let Some((_, description)) = rest.split_once(": ") else {
             continue;
         };
-        result.insert(address.to_string(), clean_pci_description(description));
+        result.insert(address.to_string(), clean_device_name(description));
     }
     result
-}
-
-fn clean_pci_description(description: &str) -> String {
-    let trimmed = description.trim();
-    if let Some(start) = trimmed.rfind(" [") {
-        if trimmed[start..].ends_with(']') {
-            return trimmed[..start].trim().to_string();
-        }
-    }
-    trimmed.to_string()
 }
 
 fn read_uevent(path: &str) -> HashMap<String, String> {

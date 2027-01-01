@@ -1,6 +1,7 @@
 import {
   average,
   bytes,
+  cacheSharing,
   ghz,
   integer,
   list,
@@ -14,6 +15,7 @@ import {
   yesNo,
   DASH,
 } from "./format";
+import { primaryFan } from "./live";
 import type { LiveSnapshot, PrivilegedInfo, SystemInfo } from "./types";
 import { t } from "../i18n/en";
 
@@ -28,17 +30,57 @@ function redact(value: string | null, includeSensitive: boolean): string | null 
   return value ? OMITTED : null;
 }
 
+const UUID_PATTERN = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+// Values of root=UUID=, PARTUUID=, rd.luks.uuid=, /dev/disk/by-uuid/ and the like, which
+// also covers the short FAT and MBR identifiers.
+const UUID_ARGUMENT_PATTERN = /(uuid=|by-(?:part)?uuid\/)[^\s"]+/gi;
+
+/** Masks UUIDs embedded in free text: kernel arguments, LUKS mapper names, mount paths. */
+function redactUuids(value: string, known: string[]): string {
+  return known
+    .reduce((current, uuid) => current.split(uuid).join(OMITTED), value)
+    .replace(UUID_ARGUMENT_PATTERN, `$1${OMITTED}`)
+    .replace(UUID_PATTERN, OMITTED);
+}
+
+// Kernel arguments whose whole value describes the network setup.
+const NETWORK_ARGUMENT_PATTERN =
+  /((?:^|[\s"])(?:ip|nfsaddrs|nameserver|ifname|bootif|rd\.route)=)[^\s"]+/gi;
+const MAC_PATTERN = /\b[0-9a-f]{2}(?:[:-][0-9a-f]{2}){5}\b/gi;
+// The leading delimiter keeps four-part kernel versions (vmlinuz-5.15.0.91) intact.
+const IPV4_PATTERN = /(^|[\s=:,[@/])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])/g;
+const IPV6_PATTERN = /\[[0-9a-f]*:[0-9a-f:.]*\]/gi;
+
+/** Masks addresses used for network boot, such as ip=, BOOTIF= and nfsroot=. */
+function redactAddresses(value: string): string {
+  return value
+    .replace(NETWORK_ARGUMENT_PATTERN, `$1${OMITTED}`)
+    .replace(MAC_PATTERN, OMITTED)
+    .replace(IPV6_PATTERN, OMITTED)
+    .replace(IPV4_PATTERN, `$1${OMITTED}`);
+}
+
 function sanitizeInfo(info: SystemInfo, includeSensitive: boolean): SystemInfo {
   const copy = structuredClone(info);
   if (includeSensitive) {
     return copy;
   }
 
+  const uuids = copy.storage
+    .flatMap((disk) => disk.partitions.map((partition) => partition.uuid))
+    .filter((uuid): uuid is string => Boolean(uuid));
+  const mask = (value: string | null) => (value === null ? null : redactUuids(value, uuids));
+
   copy.board.boardSerial = redact(copy.board.boardSerial, false);
+  const cmdline = mask(copy.software.kernelCmdline);
+  copy.software.kernelCmdline = cmdline === null ? null : redactAddresses(cmdline);
   for (const disk of copy.storage) {
     disk.serial = redact(disk.serial, false);
     for (const partition of disk.partitions) {
       partition.uuid = redact(partition.uuid, false);
+      partition.name = redactUuids(partition.name, uuids);
+      partition.mountpoint = mask(partition.mountpoint);
+      partition.mountpoints = partition.mountpoints.map((path) => redactUuids(path, uuids));
     }
   }
   for (const net of copy.network) {
@@ -132,7 +174,7 @@ function buildMarkdown(
       ["Operating system", info.overview.osName],
       ["Kernel", info.overview.kernel],
       ["Architecture", info.overview.architecture],
-      ["Uptime", uptime(info.overview.uptimeSeconds)],
+      ["Uptime", uptime(live?.uptimeSeconds ?? info.overview.uptimeSeconds)],
       ["Booted", unixDate(info.overview.bootTimeUnix)],
       ["BIOS", [info.board.biosVendor, info.board.biosVersion].filter(Boolean).join(" ")],
       ["BIOS date", info.board.biosDate],
@@ -168,11 +210,11 @@ function buildMarkdown(
     heading(3, "Cache hierarchy"),
     "",
     [
-      "| Level | Type | Size | Ways | Line | Shared by |",
-      "| --- | --- | --- | --- | --- | --- |",
+      "| Level | Type | Size | Instances | Total | Ways | Line | Shared by |",
+      "| --- | --- | --- | --- | --- | --- | --- | --- |",
       ...cpu.caches.map(
         (cache) =>
-          `| L${cache.level} | ${escapeCell(cache.kind)} | ${bytes(cache.sizeBytes)} | ${cache.ways ?? DASH} | ${cache.lineSize ?? DASH} | ${cache.sharedBy ?? DASH} |`,
+          `| L${cache.level} | ${escapeCell(cache.kind)} | ${bytes(cache.sizeBytes)} | ${cache.instances} | ${bytes(cache.sizeBytes * cache.instances)} | ${cache.ways ?? DASH} | ${cache.lineSize ?? DASH} | ${cacheSharing(cache)} |`,
       ),
     ].join("\n"),
     "",
@@ -290,11 +332,11 @@ function buildMarkdown(
         heading(4, "Displays"),
         "",
         [
-          "| Connector | Status | Mode | Monitor |",
+          "| Connector | Status | Preferred mode | Monitor |",
           "| --- | --- | --- | --- |",
           ...gpu.displays.map(
             (display) =>
-              `| ${escapeCell(display.connector)} | ${escapeCell(display.status)} | ${escapeCell(display.currentMode ?? DASH)} | ${escapeCell(display.monitorName ?? DASH)} |`,
+              `| ${escapeCell(display.connector)} | ${escapeCell(display.status)} | ${escapeCell(display.preferredMode ?? DASH)} | ${escapeCell(display.monitorName ?? DASH)} |`,
           ),
         ].join("\n"),
         "",
@@ -350,7 +392,7 @@ function buildMarkdown(
           "| --- | --- | --- | --- | --- | --- | --- |",
           ...disk.partitions.map(
             (partition) =>
-              `| ${escapeCell(partition.name)} | ${escapeCell(partition.fstype ?? DASH)} | ${escapeCell(partition.label ?? DASH)} | ${escapeCell(partition.mountpoint ?? DASH)} | ${bytes(partition.sizeBytes)} | ${partition.fsUsePercent === null ? DASH : pct(partition.fsUsePercent, 1)} | ${escapeCell(partition.uuid ?? DASH)} |`,
+              `| ${escapeCell(partition.name)} | ${escapeCell(partition.fstype ?? DASH)} | ${escapeCell(partition.label ?? DASH)} | ${escapeCell(list(partition.mountpoints))} | ${bytes(partition.sizeBytes)} | ${partition.fsUsePercent === null ? DASH : pct(partition.fsUsePercent, 1)} | ${escapeCell(partition.uuid ?? DASH)} |`,
           ),
         ].join("\n"),
         "",
@@ -443,6 +485,7 @@ function buildMarkdown(
       live.cpu.perCore.length > 0
         ? average(live.cpu.perCore.map((core) => core.usagePercent))
         : null;
+    const fan = primaryFan(live);
     sections.push(
       heading(2, "Latest live sample"),
       "",
@@ -459,7 +502,7 @@ function buildMarkdown(
         ["Swap used", bytes(live.memory.swapUsedBytes)],
         ["Load average", live.cpu.loadAverage.map((value) => value.toFixed(2)).join(" · ")],
         ["Processes", live.processCount === null ? null : integer(live.processCount)],
-        ["Fan speed", live.fans[0] ? `${integer(live.fans[0].rpm)} RPM` : null],
+        ["Fan speed", fan ? `${integer(fan.rpm)} RPM` : null],
         ["Battery", live.battery ? pct(live.battery.capacityPercent, 0) : null],
       ]),
       "",

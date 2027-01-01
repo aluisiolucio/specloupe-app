@@ -109,9 +109,11 @@ function network(): NetInterface[] {
   ];
 }
 
+const DEMO_UPTIME_SECONDS = 148_322;
+
 export function demoSystemInfo(): SystemInfo {
   const now = Math.floor(Date.now() / 1000);
-  const uptimeSeconds = 148_322;
+  const uptimeSeconds = DEMO_UPTIME_SECONDS;
 
   return {
     overview: {
@@ -151,30 +153,61 @@ export function demoSystemInfo(): SystemInfo {
           level: 1,
           kind: "Data",
           sizeBytes: 48 * 1024,
+          instances: 6,
           ways: 12,
           lineSize: 64,
           sharedBy: "0-1",
         },
         {
           level: 1,
+          kind: "Data",
+          sizeBytes: 32 * 1024,
+          instances: 4,
+          ways: 8,
+          lineSize: 64,
+          sharedBy: "12",
+        },
+        {
+          level: 1,
           kind: "Instruction",
           sizeBytes: 32 * 1024,
+          instances: 6,
           ways: 8,
+          lineSize: 64,
+          sharedBy: "0-1",
+        },
+        {
+          level: 1,
+          kind: "Instruction",
+          sizeBytes: 64 * 1024,
+          instances: 4,
+          ways: 8,
+          lineSize: 64,
+          sharedBy: "12",
+        },
+        {
+          level: 2,
+          kind: "Unified",
+          sizeBytes: 1280 * 1024,
+          instances: 6,
+          ways: 10,
           lineSize: 64,
           sharedBy: "0-1",
         },
         {
           level: 2,
           kind: "Unified",
-          sizeBytes: 1280 * 1024,
-          ways: 20,
+          sizeBytes: 2048 * 1024,
+          instances: 1,
+          ways: 16,
           lineSize: 64,
-          sharedBy: "0-1",
+          sharedBy: "12-15",
         },
         {
           level: 3,
           kind: "Unified",
           sizeBytes: 24 * 1024 * 1024,
+          instances: 1,
           ways: 12,
           lineSize: 64,
           sharedBy: "0-15",
@@ -254,7 +287,7 @@ export function demoSystemInfo(): SystemInfo {
           {
             connector: "eDP-1",
             status: "connected",
-            currentMode: "1920x1200",
+            preferredMode: "1920x1200",
             modes: ["1920x1200", "1920x1080", "1680x1050", "1600x1200", "1280x800"],
             monitorName: "BOE 0x0BCA",
             sizeCm: "34 × 22 cm",
@@ -262,7 +295,7 @@ export function demoSystemInfo(): SystemInfo {
           {
             connector: "DP-1",
             status: "disconnected",
-            currentMode: null,
+            preferredMode: null,
             modes: [],
             monitorName: null,
             sizeCm: null,
@@ -270,7 +303,7 @@ export function demoSystemInfo(): SystemInfo {
           {
             connector: "HDMI-A-1",
             status: "disconnected",
-            currentMode: null,
+            preferredMode: null,
             modes: [],
             monitorName: null,
             sizeCm: null,
@@ -310,6 +343,7 @@ export function demoSystemInfo(): SystemInfo {
             label: "EFI",
             uuid: "3A21-8F07",
             mountpoint: "/boot/efi",
+            mountpoints: ["/boot/efi"],
             fsTotalBytes: 600 * MIB,
             fsUsedBytes: 42 * MIB,
             fsAvailableBytes: 558 * MIB,
@@ -322,6 +356,7 @@ export function demoSystemInfo(): SystemInfo {
             label: null,
             uuid: "b2f6ab44-1a19-4c0d-a63c-62f3df896b13",
             mountpoint: "/boot",
+            mountpoints: ["/boot"],
             fsTotalBytes: 973 * MIB,
             fsUsedBytes: 284 * MIB,
             fsAvailableBytes: 689 * MIB,
@@ -334,6 +369,7 @@ export function demoSystemInfo(): SystemInfo {
             label: "fedora",
             uuid: "6f0a3d2e-87b4-4a82-9d0a-2f23b1e2c814",
             mountpoint: "/",
+            mountpoints: ["/", "/home"],
             fsTotalBytes: 473.5 * GIB,
             fsUsedBytes: 212.8 * GIB,
             fsAvailableBytes: 260.7 * GIB,
@@ -467,8 +503,8 @@ export function demoPrivilegedInfo(): PrivilegedInfo {
           currentSpeed: "2600 MHz",
           coreCount: "10",
           threadCount: "16",
-          l2Cache: "2048 KB",
-          l3Cache: "24576 KB",
+          l2Cache: "9728 kB",
+          l3Cache: "24 MB",
         },
       ],
     },
@@ -523,9 +559,11 @@ export function demoLiveTick(timestampMs: number, tick: number): LiveSnapshot {
 
   return {
     timestampMs,
+    uptimeSeconds: DEMO_UPTIME_SECONDS + tick,
     cpu: {
       perCore,
       packageTempC: packageTemp,
+      packageTempSource: "coretemp · Package id 0",
       packagePowerW: null,
       powerLocked: true,
       loadAverage: [0.62 + Math.sin(tick / 20) * 0.2, 0.78, 0.91],
@@ -535,6 +573,8 @@ export function demoLiveTick(timestampMs: number, tick: number): LiveSnapshot {
       totalBytes: 16 * GIB,
       usedBytes: memoryUsed,
       availableBytes: 16 * GIB - memoryUsed,
+      freeBytes: 2.9 * GIB,
+      cachedBytes: 5.6 * GIB,
       swapTotalBytes: 8 * GIB,
       swapUsedBytes: 42 * MIB,
     },

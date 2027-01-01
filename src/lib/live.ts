@@ -25,19 +25,23 @@ export function memoryPercent(snapshot: LiveSnapshot | null): number | null {
   return (snapshot.memory.usedBytes / snapshot.memory.totalBytes) * 100;
 }
 
+/**
+ * The fan shown in summary cards. ACPI fans report RPM by specification, while some vendor
+ * drivers (asus-nb-wmi, for one) return values that jump by thousands between samples.
+ * Next comes any spinning fan, because boards also list headers with nothing attached.
+ */
 export function primaryFan(snapshot: LiveSnapshot | null): FanReading | null {
-  return snapshot?.fans[0] ?? null;
+  const fans = snapshot?.fans ?? [];
+  return (
+    fans.find((fan) => fan.source === "acpi_fan") ??
+    fans.find((fan) => fan.rpm > 0) ??
+    fans[0] ??
+    null
+  );
 }
 
 export function gpuLive(snapshot: LiveSnapshot | null, pciAddress: string): GpuLive | null {
-  if (!snapshot) {
-    return null;
-  }
-  return (
-    snapshot.gpus.find((gpu) => gpu.pciAddress === pciAddress) ??
-    snapshot.gpus[0] ??
-    null
-  );
+  return snapshot?.gpus.find((gpu) => gpu.pciAddress === pciAddress) ?? null;
 }
 
 export function cpuLoadSeries(history: LiveSnapshot[]): Array<number | null> {
@@ -56,8 +60,15 @@ export function memoryPercentSeries(history: LiveSnapshot[]): Array<number | nul
   return history.map((snapshot) => memoryPercent(snapshot));
 }
 
+/** History of the current primary fan, never mixing readings from different fans. */
 export function fanSeries(history: LiveSnapshot[]): Array<number | null> {
-  return history.map((snapshot) => snapshot.fans[0]?.rpm ?? null);
+  const primary = primaryFan(history[history.length - 1] ?? null);
+  return history.map(
+    (snapshot) =>
+      snapshot.fans.find(
+        (fan) => fan.source === primary?.source && fan.label === primary.label,
+      )?.rpm ?? null,
+  );
 }
 
 export function gpuFreqSeries(

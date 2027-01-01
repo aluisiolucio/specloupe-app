@@ -56,9 +56,13 @@ export interface CpuInfo {
 export interface CacheInfo {
   level: number;
   kind: string;
+  /** Size of one instance. */
   sizeBytes: number;
+  /** Physical caches with this geometry. */
+  instances: number;
   ways: number | null;
   lineSize: number | null;
+  /** CPUs sharing the first instance. */
   sharedBy: string | null;
 }
 
@@ -136,7 +140,8 @@ export interface PcieLink {
 export interface DisplayOutput {
   connector: string;
   status: string;
-  currentMode: string | null;
+  /** First mode listed by the kernel; the active mode is not exposed in sysfs. */
+  preferredMode: string | null;
   modes: string[];
   monitorName: string | null;
   sizeCm: string | null;
@@ -173,7 +178,9 @@ export interface PartitionInfo {
   fstype: string | null;
   label: string | null;
   uuid: string | null;
+  /** Primary mount point: "/" when present, otherwise the first one reported. */
   mountpoint: string | null;
+  mountpoints: string[];
   fsTotalBytes: number | null;
   fsUsedBytes: number | null;
   fsAvailableBytes: number | null;
@@ -298,6 +305,7 @@ export interface SmartInfo {
 
 export interface LiveSnapshot {
   timestampMs: number;
+  uptimeSeconds: number;
   cpu: CpuLive;
   memory: MemoryLive;
   gpus: GpuLive[];
@@ -310,6 +318,8 @@ export interface LiveSnapshot {
 export interface CpuLive {
   perCore: CoreLive[];
   packageTempC: number | null;
+  /** Sensor behind packageTempC, such as "coretemp · Package id 0". */
+  packageTempSource: string | null;
   packagePowerW: number | null;
   powerLocked: boolean;
   loadAverage: number[];
@@ -327,6 +337,8 @@ export interface MemoryLive {
   totalBytes: number;
   usedBytes: number;
   availableBytes: number;
+  freeBytes: number;
+  cachedBytes: number;
   swapTotalBytes: number;
   swapUsedBytes: number;
 }

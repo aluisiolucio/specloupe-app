@@ -45,6 +45,9 @@ export function BoardPage({ info, privileged }: BoardPageProps) {
   const [showRaw, setShowRaw] = useState(false);
   const board = info.board;
   const dmi = privileged.data?.dmi ?? null;
+  const dmiSerial = dmi?.board.fields.find((field) => field.key === "Serial Number")?.value;
+  // An empty table means dmidecode returned nothing, so the serials are still unread.
+  const serialsLocked = board.serialLocked && !dmi?.board.fields.length;
 
   return (
     <div className="page">
@@ -56,7 +59,7 @@ export function BoardPage({ info, privileged }: BoardPageProps) {
           <div className="tag-row">
             <Tag tone="accent">{text(board.chassisType)}</Tag>
             <Tag>{text(board.biosDate)}</Tag>
-            {board.serialLocked && <Tag tone="warn">{L.locked}</Tag>}
+            {serialsLocked && <Tag tone="warn">{L.locked}</Tag>}
           </div>
         }
       />
@@ -79,7 +82,7 @@ export function BoardPage({ info, privileged }: BoardPageProps) {
           index="02"
           title="Board & firmware"
           aside={
-            board.serialLocked
+            serialsLocked
               ? <Tag tone="warn">Serials restricted</Tag>
               : undefined
           }
@@ -90,7 +93,11 @@ export function BoardPage({ info, privileged }: BoardPageProps) {
             <SpecRow label={L.boardVersion} value={text(board.boardVersion)} />
             <SpecRow
               label={L.boardSerial}
-              value={board.boardSerial ?? <Tag tone="warn">{L.locked}</Tag>}
+              value={
+                serialsLocked && !board.boardSerial
+                  ? <Tag tone="warn">{L.locked}</Tag>
+                  : text(board.boardSerial ?? dmiSerial)
+              }
             />
             <SpecRow label={L.biosVendor} value={text(board.biosVendor)} mono={false} />
             <SpecRow label={L.biosVersion} value={text(board.biosVersion)} />

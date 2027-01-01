@@ -1,3 +1,5 @@
+import type { CacheInfo } from "./types";
+
 export const DASH = "—";
 
 export function text(value: string | null | undefined): string {
@@ -174,4 +176,21 @@ export function titleCase(value: string): string {
     .filter(Boolean)
     .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
     .join(" ");
+}
+
+/** Combined size of every cache at a level, such as "24.0 MiB". */
+export function cacheLevelTotal(caches: CacheInfo[], level: number): string {
+  const matches = caches.filter((cache) => cache.level === level);
+  if (matches.length === 0) {
+    return DASH;
+  }
+  return bytes(matches.reduce((sum, cache) => sum + cache.sizeBytes * cache.instances, 0));
+}
+
+/** CPUs sharing the first cache instance, plus how many more instances exist. */
+export function cacheSharing(cache: CacheInfo): string {
+  if (!cache.sharedBy) {
+    return DASH;
+  }
+  return cache.instances > 1 ? `${cache.sharedBy} +${cache.instances - 1}` : cache.sharedBy;
 }

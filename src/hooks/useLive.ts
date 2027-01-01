@@ -63,7 +63,8 @@ export function useLive() {
 
     const onFocus = () => sync(true);
     const onBlur = () => sync(false);
-    const onVisibility = () => sync(document.visibilityState === "visible");
+    const onVisibility = () =>
+      sync(document.visibilityState === "visible" && document.hasFocus());
 
     window.addEventListener("focus", onFocus);
     window.addEventListener("blur", onBlur);

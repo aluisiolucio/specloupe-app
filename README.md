@@ -80,10 +80,10 @@ Exported reports live wherever you saved them; the app does not keep copies. Del
 
 ### Optional: remove dependencies
 
-`dmidecode`, `smartmontools`, `pciutils`, `mesa-demos`, `vulkan-tools` and `lm_sensors` are separate system packages shared with other tools. Remove them only if nothing else needs them:
+`dmidecode`, `smartmontools`, `pciutils`, `mesa-demos` and `vulkan-tools` are separate system packages shared with other tools. Remove them only if nothing else needs them:
 
 ```bash
-sudo dnf remove dmidecode smartmontools pciutils mesa-demos vulkan-tools lm_sensors
+sudo dnf remove dmidecode smartmontools pciutils mesa-demos vulkan-tools
 ```
 
 ### Verify
@@ -115,7 +115,8 @@ Use the **Export** button to save a Markdown or JSON report. Serial numbers, MAC
 
 - Samples hardware state once per second.
 - Keeps a 60-second rolling history for sparklines.
-- Pauses automatically while the window is unfocused, then resumes without a burst of stale data.
+- Pauses automatically while the window is unfocused. On return, the first sample only sets a new baseline, so the pause never leaks into the averages.
+- Everything else (storage usage, addresses, packages) is read at startup; use **Refresh** in the top bar to read it again.
 - Uses `coretemp`/`k10temp` for package temperature, hwmon for fans and disks, `powercap` for package power, and vendor tools when present.
 - Shows “locked” instead of inventing a value when a sensor needs privileges the app does not have.
 
@@ -124,7 +125,7 @@ Use the **Export** button to save a Markdown or JSON report. Serial numbers, MAC
 Some values are only readable by root: DMI serial numbers, asset tags and full SMART health. SpecLoupe asks for that access once at startup, as soon as the machine has been identified, through `pkexec`:
 
 - The app executes a fixed, read-only Bash helper via PolicyKit.
-- The helper runs `dmidecode` for DMI types 0, 1, 2, 3, 4 and 17, and `smartctl -j -a` for detected physical disks.
+- The helper runs `dmidecode` for DMI types 0, 1, 2, 3, 4, 7 and 17, and `smartctl -j -a` for detected physical disks.
 - Device paths are validated before they are passed to the helper.
 - No persistent root daemon, setuid binary or password is stored.
 - Dismissing the PolicyKit prompt simply leaves the privileged panels empty; you can retry from Motherboard, Memory or Storage.
@@ -163,13 +164,12 @@ SpecLoupe degrades gracefully when optional tools are missing, but these provide
 | PolicyKit prompt | `polkit` | `pkexec` |
 | OpenGL renderer | `mesa-demos` | `glxinfo` |
 | Vulkan summary | `vulkan-tools` | `vulkaninfo` |
-| Fan/lm-sensors state | `lm_sensors` | `sensors` |
 | NVIDIA telemetry | NVIDIA driver | `nvidia-smi` |
 
 On Fedora:
 
 ```bash
-sudo dnf install dmidecode smartmontools pciutils mesa-demos vulkan-tools lm_sensors
+sudo dnf install dmidecode smartmontools pciutils mesa-demos vulkan-tools
 ```
 
 ### Build
@@ -208,7 +208,7 @@ Production build:
 npm run tauri build
 ```
 
-The binary is named `specloupe`; the package and repository are named `specloupe-app`. Tauri app identifier: `io.github.aluisiolucio.SpecLoupe`.
+The binary is named `specloupe`, the `.deb`/`.rpm` package `spec-loupe` and the repository `specloupe-app`. Tauri app identifier: `io.github.aluisiolucio.SpecLoupe`.
 
 ### Browser preview
 
@@ -241,7 +241,9 @@ Collectors prefer kernel interfaces and JSON output. Parsers are defensive: miss
 ## Known limitations
 
 - Hardware coverage depends on drivers and firmware. Some laptops expose no GPU temperature, no fan RPM, or no battery energy counters.
-- Some firmware reports raw or implausible fan values. SpecLoupe shows what hwmon provides rather than guessing at a conversion.
+- Some firmware reports raw or implausible fan values. SpecLoupe shows what hwmon provides rather than guessing at a conversion, and prefers the ACPI fan in summary cards when there is one.
+- The active display mode is not exposed in sysfs, so the GPU page lists the preferred mode of each display.
+- On hybrid graphics, OpenGL details cover only the GPU that drives the desktop.
 - Intel RAPL energy counters are often root-only; SpecLoupe reports package power as locked rather than prompting for a password just to sample it.
 - SMART data requires `smartctl`; NVMe and ATA attributes differ, so not every drive reports every metric.
 - Virtual machines expose synthetic hardware, so some fields will be absent or generic.

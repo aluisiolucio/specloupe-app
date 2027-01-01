@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 
 use crate::models::{DisplayOutput, GpuInfo, GraphicsApiInfo, PcieLink};
 use crate::util::{
-    command_exists, parse_size_bytes, read_link_path, read_trim, run_command, sorted_dir_names,
+    command_exists, parse_size_bytes, read_link_path, read_trim, read_u64, run_command,
+    sorted_dir_names,
 };
 
 #[derive(Debug, Default, Clone)]
@@ -32,7 +33,15 @@ pub fn collect() -> Vec<GpuInfo> {
         .collect::<Vec<_>>();
 
     let opengl = collect_opengl();
-    let vulkan = collect_vulkan();
+    let vulkan_devices = collect_vulkan();
+    let nvidia_memory = if gpu_devices
+        .iter()
+        .any(|device| device.vendor_id.as_deref() == Some("10de"))
+    {
+        nvidia_memory_by_address()
+    } else {
+        HashMap::new()
+    };
     let mut result = Vec::new();
 
     for device in &gpu_devices {
@@ -82,60 +91,27 @@ pub fn collect() -> Vec<GpuInfo> {
             let card_path = format!("/sys/class/drm/{card}");
             gpu.drm_card = Some(card);
             gpu.displays = collect_displays(&card_path);
-            gpu.vram_bytes = read_trim(format!("{card_path}/device/mem_info_vram_total"))
-                .and_then(|value| value.parse::<u64>().ok())
-                .or_else(|| {
-                    read_trim(format!("{card_path}/device/hwmon/hwmon0/memory_total"))
-                        .and_then(|value| value.parse::<u64>().ok())
-                });
+            gpu.vram_bytes = read_u64(format!("{card_path}/device/mem_info_vram_total"));
         }
 
-        let vendor_lower = gpu.vendor.as_deref().unwrap_or_default().to_ascii_lowercase();
-        let renderer_lower = opengl
+        // Each API is attributed by PCI id: on hybrid machines glxinfo only describes the
+        // GPU that drives the desktop.
+        gpu.opengl = opengl
             .as_ref()
-            .and_then(|api| api.renderer.as_deref())
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        let is_intel = vendor_lower.contains("intel") || renderer_lower.contains("intel");
-        let is_amd = vendor_lower.contains("amd")
-            || vendor_lower.contains("ati")
-            || renderer_lower.contains("amd")
-            || renderer_lower.contains("radeon");
-        let is_nvidia = vendor_lower.contains("nvidia") || renderer_lower.contains("nvidia");
-
-        if is_intel {
-            gpu.vram_shared = true;
-            if gpu.vram_bytes.is_none() {
-                gpu.vram_bytes = opengl.as_ref().and_then(|api| api.memory_bytes);
-            }
-        }
-        if is_amd && gpu.vram_bytes.is_none() {
-            if let Some(card) = gpu.drm_card.as_ref() {
-                gpu.vram_bytes = read_trim(format!(
-                    "/sys/class/drm/{card}/device/mem_info_vram_total"
-                ))
-                .and_then(|value| value.parse::<u64>().ok());
-            }
-        }
-        if is_nvidia && gpu.vram_bytes.is_none() {
-            gpu.vram_bytes = nvidia_memory_bytes();
-        }
-
-        let api_vendor = if is_intel {
-            "Intel"
-        } else if is_amd {
-            "AMD"
-        } else if is_nvidia {
-            "NVIDIA"
-        } else {
-            ""
-        };
-        if gpu.opengl.is_none() && !api_vendor.is_empty() {
-            gpu.opengl = opengl.clone();
-        }
-        if gpu.vulkan.is_none() && !api_vendor.is_empty() {
-            gpu.vulkan = vulkan.clone();
-        }
+            .filter(|opengl| {
+                opengl.belongs_to(gpu.vendor_id.as_deref(), gpu.device_id.as_deref())
+            })
+            .map(|opengl| opengl.info.clone());
+        gpu.vram_shared = is_intel_integrated(gpu.vendor_id.as_deref(), &device.address);
+        gpu.vram_bytes = gpu
+            .vram_bytes
+            .or_else(|| nvidia_memory.get(&device.address).copied())
+            .or_else(|| gpu.opengl.as_ref().and_then(|api| api.memory_bytes));
+        gpu.vulkan = vulkan_for(
+            &vulkan_devices,
+            gpu.vendor_id.as_deref(),
+            gpu.device_id.as_deref(),
+        );
 
         result.push(gpu);
     }
@@ -243,7 +219,7 @@ fn split_pci_names(description: &str, vendor_id: Option<&str>) -> (Option<String
     (None, Some(clean_device_name(description)))
 }
 
-fn clean_device_name(description: &str) -> String {
+pub fn clean_device_name(description: &str) -> String {
     let mut name = description.trim();
     if let Some(start) = name.rfind(" (rev ") {
         if name[start..].ends_with(')') {
@@ -288,10 +264,6 @@ fn collect_displays(card_path: &str) -> Vec<DisplayOutput> {
         let Some(status) = read_trim(format!("{base}/status")) else {
             continue;
         };
-        let current_mode = read_trim(format!("{base}/mode"))
-            .or_else(|| read_trim(format!("{base}/modes")).and_then(|modes| {
-                modes.lines().next().map(str::trim).map(str::to_string)
-            }));
         let modes = read_trim(format!("{base}/modes"))
             .map(|modes| {
                 // The kernel repeats a resolution once per refresh rate.
@@ -305,6 +277,8 @@ fn collect_displays(card_path: &str) -> Vec<DisplayOutput> {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
+        // The kernel sorts the preferred mode first.
+        let preferred_mode = modes.first().cloned();
         let (monitor_name, size_cm) = read_edid(&format!("{base}/edid"));
         displays.push(DisplayOutput {
             connector: name
@@ -312,7 +286,7 @@ fn collect_displays(card_path: &str) -> Vec<DisplayOutput> {
                 .unwrap_or(&name)
                 .to_string(),
             status,
-            current_mode,
+            preferred_mode,
             modes,
             monitor_name,
             size_cm,
@@ -355,14 +329,42 @@ fn read_edid(path: &str) -> (Option<String>, Option<String>) {
     (name, size)
 }
 
-fn collect_opengl() -> Option<GraphicsApiInfo> {
+#[derive(Debug, Clone)]
+struct OpenGl {
+    /// PCI ids, reported by Mesa but not by NVIDIA's own driver.
+    ids: Option<(u32, u32)>,
+    info: GraphicsApiInfo,
+}
+
+impl OpenGl {
+    fn belongs_to(&self, vendor_id: Option<&str>, device_id: Option<&str>) -> bool {
+        let Some(vendor) = vendor_id.and_then(parse_hex_id) else {
+            return false;
+        };
+        if let Some(ids) = self.ids {
+            return Some(ids) == device_id.and_then(parse_hex_id).map(|device| (vendor, device));
+        }
+        let name = self.info.vendor.as_deref().unwrap_or_default().to_ascii_lowercase();
+        match vendor {
+            0x10de => name.contains("nvidia"),
+            0x1002 => name.contains("amd") || name.contains("ati "),
+            0x8086 => name.contains("intel"),
+            _ => false,
+        }
+    }
+}
+
+fn collect_opengl() -> Option<OpenGl> {
     if std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
         return None;
     }
     if !command_exists("glxinfo") {
         return None;
     }
-    let output = run_command("glxinfo", &["-B"])?;
+    run_command("glxinfo", &["-B"]).map(|output| parse_opengl(&output))
+}
+
+fn parse_opengl(output: &str) -> OpenGl {
     let mut values: HashMap<String, String> = HashMap::new();
     for line in output.lines() {
         if let Some((key, value)) = line.split_once(':') {
@@ -388,59 +390,134 @@ fn collect_opengl() -> Option<GraphicsApiInfo> {
     let unified_memory = values
         .get("Unified memory")
         .map(|value| value.eq_ignore_ascii_case("yes"));
-    Some(GraphicsApiInfo {
-        name: "OpenGL".to_string(),
-        vendor,
-        renderer,
-        version,
-        api_version,
-        memory_bytes,
-        unified_memory,
-    })
+    // "Vendor: Intel (0x8086)", "Device: Mesa Intel(R) Graphics (RPL-P) (0xa7a8)"
+    let trailing_id = |key: &str| {
+        let (_, id) = values.get(key)?.rsplit_once("(0x")?;
+        parse_hex_id(id.strip_suffix(')')?)
+    };
+    OpenGl {
+        ids: trailing_id("Vendor").zip(trailing_id("Device")),
+        info: GraphicsApiInfo {
+            name: "OpenGL".to_string(),
+            vendor,
+            renderer,
+            version,
+            api_version,
+            memory_bytes,
+            unified_memory,
+        },
+    }
 }
 
-fn collect_vulkan() -> Option<GraphicsApiInfo> {
+/// Intel's integrated GPU always sits on the root bus; Arc cards are behind a PCIe port
+/// and have their own memory.
+fn is_intel_integrated(vendor_id: Option<&str>, pci_address: &str) -> bool {
+    vendor_id == Some("8086") && pci_address.split(':').nth(1) == Some("00")
+}
+
+#[derive(Debug, Default, Clone)]
+struct VulkanDevice {
+    vendor_id: Option<u32>,
+    device_id: Option<u32>,
+    name: Option<String>,
+    driver_version: Option<String>,
+    api_version: Option<String>,
+}
+
+fn collect_vulkan() -> Vec<VulkanDevice> {
     if !command_exists("vulkaninfo") {
-        return None;
+        return Vec::new();
     }
-    let output = run_command("vulkaninfo", &["--summary"])?;
-    let mut device_name = None;
-    let mut driver_name = None;
-    let mut api_version = None;
-    for line in output.lines() {
-        let line = line.trim();
-        if let Some(value) = line.strip_prefix("deviceName") {
-            device_name = Some(value.trim_start_matches([' ', '=', ':']).to_string());
-        } else if let Some(value) = line.strip_prefix("driverName") {
-            driver_name = Some(value.trim_start_matches([' ', '=', ':']).to_string());
-        } else if let Some(value) = line.strip_prefix("apiVersion") {
-            api_version = Some(value.trim_start_matches([' ', '=', ':']).to_string());
+    run_command("vulkaninfo", &["--summary"])
+        .map(|output| parse_vulkan_devices(&output))
+        .unwrap_or_default()
+}
+
+/// Splits the summary into its "GPUn:" blocks. Besides the real GPUs it usually lists
+/// llvmpipe, Mesa's CPU renderer.
+fn parse_vulkan_devices(output: &str) -> Vec<VulkanDevice> {
+    let mut devices: Vec<VulkanDevice> = Vec::new();
+    for line in output.lines().map(str::trim) {
+        if line
+            .strip_prefix("GPU")
+            .and_then(|rest| rest.strip_suffix(':'))
+            .is_some_and(|index| index.parse::<u32>().is_ok())
+        {
+            devices.push(VulkanDevice::default());
+            continue;
+        }
+        let (Some(device), Some((key, value))) = (devices.last_mut(), line.split_once('=')) else {
+            continue;
+        };
+        let value = value.trim();
+        match key.trim() {
+            "vendorID" => device.vendor_id = parse_hex_id(value),
+            "deviceID" => device.device_id = parse_hex_id(value),
+            "deviceName" => device.name = Some(value.to_string()),
+            "driverInfo" if !value.is_empty() => device.driver_version = Some(value.to_string()),
+            "apiVersion" => device.api_version = Some(value.to_string()),
+            _ => {}
         }
     }
+    devices
+}
+
+fn parse_hex_id(value: &str) -> Option<u32> {
+    u32::from_str_radix(value.trim_start_matches("0x"), 16).ok()
+}
+
+fn vulkan_for(
+    devices: &[VulkanDevice],
+    vendor_id: Option<&str>,
+    device_id: Option<&str>,
+) -> Option<GraphicsApiInfo> {
+    let vendor_id = parse_hex_id(vendor_id?)?;
+    let device_id = parse_hex_id(device_id?)?;
+    let device = devices.iter().find(|device| {
+        device.vendor_id == Some(vendor_id) && device.device_id == Some(device_id)
+    })?;
     Some(GraphicsApiInfo {
         name: "Vulkan".to_string(),
         vendor: None,
-        renderer: device_name,
-        version: driver_name,
-        api_version,
+        renderer: device.name.clone(),
+        version: device.driver_version.clone(),
+        api_version: device.api_version.clone(),
         memory_bytes: None,
         unified_memory: None,
     })
 }
 
-fn nvidia_memory_bytes() -> Option<u64> {
+fn nvidia_memory_by_address() -> HashMap<String, u64> {
     if !command_exists("nvidia-smi") {
-        return None;
+        return HashMap::new();
     }
-    let output = run_command(
+    run_command(
         "nvidia-smi",
         &[
-            "--query-gpu=memory.total",
+            "--query-gpu=pci.bus_id,memory.total",
             "--format=csv,noheader,nounits",
         ],
-    )?;
-    let megabytes = output.lines().next()?.trim().parse::<u64>().ok()?;
-    Some(megabytes * 1024 * 1024)
+    )
+    .map(|output| parse_nvidia_memory(&output))
+    .unwrap_or_default()
+}
+
+fn parse_nvidia_memory(output: &str) -> HashMap<String, u64> {
+    output
+        .lines()
+        .filter_map(|line| {
+            let (address, mebibytes) = line.split_once(',')?;
+            let mebibytes = mebibytes.trim().parse::<u64>().ok()?;
+            Some((normalize_pci_address(address)?, mebibytes * 1024 * 1024))
+        })
+        .collect()
+}
+
+/// nvidia-smi prints "00000000:0A:00.0"; sysfs and lspci use "0000:0a:00.0".
+pub fn normalize_pci_address(address: &str) -> Option<String> {
+    let (domain, rest) = address.trim().split_once(':')?;
+    let domain = u32::from_str_radix(domain, 16).ok()?;
+    Some(format!("{domain:04x}:{}", rest.to_ascii_lowercase()))
 }
 
 pub fn drm_card_paths() -> Vec<(String, String)> {
@@ -483,5 +560,123 @@ mod tests {
             device.as_deref(),
             Some("Navi 23 [Radeon RX 6600/6600 XT/6600M]")
         );
+    }
+
+    const VULKAN_SUMMARY: &str = "\
+Instance Extensions: count = 24
+Devices:
+========
+GPU0:
+\tapiVersion         = 1.4.363
+\tdriverVersion      = 26.3.2
+\tvendorID           = 0x8086
+\tdeviceID           = 0xa7a8
+\tdeviceType         = PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU
+\tdeviceName         = Intel(R) Graphics (RPL-P)
+\tdriverName         = Intel open-source Mesa driver
+\tdriverInfo         = Mesa 26.3.2
+GPU1:
+\tapiVersion         = 1.4.312
+\tvendorID           = 0x10de
+\tdeviceID           = 0x28e0
+\tdeviceType         = PHYSICAL_DEVICE_TYPE_DISCRETE_GPU
+\tdeviceName         = NVIDIA GeForce RTX 4060 Laptop GPU
+\tdriverName         = NVIDIA
+GPU2:
+\tapiVersion         = 1.4.363
+\tvendorID           = 0x10005
+\tdeviceID           = 0x0000
+\tdeviceType         = PHYSICAL_DEVICE_TYPE_CPU
+\tdeviceName         = llvmpipe (LLVM 23.1.6, 256 bits)
+\tdriverName         = llvmpipe
+";
+
+    #[test]
+    fn matches_each_gpu_to_its_own_vulkan_device() {
+        let devices = parse_vulkan_devices(VULKAN_SUMMARY);
+        assert_eq!(devices.len(), 3);
+
+        let intel = vulkan_for(&devices, Some("8086"), Some("a7a8")).expect("intel");
+        assert_eq!(intel.renderer.as_deref(), Some("Intel(R) Graphics (RPL-P)"));
+        assert_eq!(intel.version.as_deref(), Some("Mesa 26.3.2"));
+        assert_eq!(intel.api_version.as_deref(), Some("1.4.363"));
+
+        let nvidia = vulkan_for(&devices, Some("10de"), Some("28e0")).expect("nvidia");
+        assert_eq!(
+            nvidia.renderer.as_deref(),
+            Some("NVIDIA GeForce RTX 4060 Laptop GPU")
+        );
+    }
+
+    #[test]
+    fn does_not_attribute_software_vulkan_to_a_gpu() {
+        let devices = parse_vulkan_devices(VULKAN_SUMMARY);
+        assert!(vulkan_for(&devices, Some("1002"), Some("73ff")).is_none());
+        assert!(vulkan_for(&devices, None, None).is_none());
+    }
+
+    const MESA_GLXINFO: &str = "\
+name of display: :0
+Extended renderer info (GLX_MESA_query_renderer):
+    Vendor: Intel (0x8086)
+    Device: Mesa Intel(R) Graphics (RPL-P) (0xa7a8)
+    Version: 26.3.2
+    Video memory: 7567MB
+    Unified memory: yes
+OpenGL vendor string: Intel
+OpenGL renderer string: Mesa Intel(R) Graphics (RPL-P)
+OpenGL version string: 4.6 (Compatibility Profile) Mesa 26.3.2
+";
+
+    #[test]
+    fn opengl_is_attributed_only_to_the_gpu_that_renders() {
+        let mesa = parse_opengl(MESA_GLXINFO);
+        assert_eq!(mesa.ids, Some((0x8086, 0xa7a8)));
+        assert_eq!(mesa.info.memory_bytes, Some(7567 * 1024 * 1024));
+        assert!(mesa.belongs_to(Some("8086"), Some("a7a8")));
+        assert!(!mesa.belongs_to(Some("10de"), Some("28e0")));
+        assert!(!mesa.belongs_to(Some("8086"), Some("56a0")));
+        assert!(!mesa.belongs_to(None, None));
+
+        let nvidia = parse_opengl(
+            "OpenGL vendor string: NVIDIA Corporation\n\
+             OpenGL renderer string: NVIDIA GeForce RTX 4060 Laptop GPU/PCIe/SSE2\n",
+        );
+        assert_eq!(nvidia.ids, None);
+        assert!(nvidia.belongs_to(Some("10de"), Some("28e0")));
+        assert!(!nvidia.belongs_to(Some("8086"), Some("a7a8")));
+
+        let software = parse_opengl(
+            "    Vendor: Mesa (0xffffffff)\n    Device: llvmpipe (LLVM 23.1.6) (0xffffffff)\n",
+        );
+        assert!(!software.belongs_to(Some("8086"), Some("a7a8")));
+    }
+
+    #[test]
+    fn only_root_bus_intel_gpus_share_system_memory() {
+        assert!(is_intel_integrated(Some("8086"), "0000:00:02.0"));
+        assert!(!is_intel_integrated(Some("8086"), "0000:03:00.0"));
+        assert!(!is_intel_integrated(Some("10de"), "0000:00:02.0"));
+    }
+
+    #[test]
+    fn nvidia_memory_is_keyed_by_sysfs_address() {
+        let memory = parse_nvidia_memory("00000000:01:00.0, 8188\n00000000:0A:00.0, 24564\n");
+        assert_eq!(memory.get("0000:01:00.0"), Some(&(8188 * 1024 * 1024)));
+        assert_eq!(memory.get("0000:0a:00.0"), Some(&(24564 * 1024 * 1024)));
+        assert_eq!(
+            normalize_pci_address("00010000:E1:00.0").as_deref(),
+            Some("10000:e1:00.0")
+        );
+    }
+
+    #[test]
+    fn cleans_names_with_and_without_a_revision() {
+        for suffix in ["", " (rev 15)"] {
+            assert_eq!(
+                clean_device_name(&format!("Realtek RTL8111 Ethernet Controller [10ec:8168]{suffix}")),
+                "Realtek RTL8111 Ethernet Controller"
+            );
+        }
     }
 }

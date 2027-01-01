@@ -142,8 +142,9 @@ export function SoftwarePage({ info }: SoftwarePageProps) {
             <h3>The report leaves only where you send it.</h3>
             <p>
               SpecLoupe performs no network requests and collects no telemetry. Protected
-              DMI and SMART data is read through a fixed polkit helper that runs only when
-              you ask and exits immediately afterward.
+              DMI and SMART data is read through a fixed polkit helper: authorization is
+              requested at startup, nothing runs until you approve it, and the helper exits
+              immediately afterward.
             </p>
           </div>
           <div className="privacy-facts">

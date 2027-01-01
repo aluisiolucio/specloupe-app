@@ -8,6 +8,8 @@ interface TopBarProps {
   overview: Overview;
   demo: boolean;
   paused: boolean;
+  refreshing: boolean;
+  onRefresh: () => void;
   onExport: () => void;
 }
 
@@ -16,6 +18,8 @@ export function TopBar({
   overview,
   demo,
   paused,
+  refreshing,
+  onRefresh,
   onExport,
 }: TopBarProps) {
   const meta = tabMeta(active);
@@ -46,6 +50,17 @@ export function TopBar({
           <span className="live-state">{paused ? t.topbar.paused : t.topbar.live}</span>
           <span className="live-rate">{t.topbar.sampling}</span>
         </span>
+
+        <button
+          type="button"
+          className="button button-quiet"
+          onClick={onRefresh}
+          disabled={refreshing}
+          title={t.topbar.refreshHint}
+        >
+          <Icon name="refresh" size={15} className={refreshing ? "spin" : undefined} />
+          {refreshing ? t.topbar.refreshing : t.topbar.refresh}
+        </button>
 
         <button type="button" className="button button-accent" onClick={onExport}>
           <Icon name="download" size={15} />

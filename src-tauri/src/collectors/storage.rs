@@ -30,8 +30,7 @@ pub fn collect() -> Vec<StorageDisk> {
             continue;
         }
         let path = json_str(device, "path").unwrap_or_else(|| format!("/dev/{name}"));
-        let mut partitions = Vec::new();
-        collect_children(device, &mut partitions);
+        let partitions = volumes_of(device);
 
         disks.push(StorageDisk {
             name: name.clone(),
@@ -51,6 +50,17 @@ pub fn collect() -> Vec<StorageDisk> {
     disks
 }
 
+/// Every volume on a disk. A filesystem written straight to the device, without a
+/// partition table, is listed under the disk's own name.
+fn volumes_of(disk: &Value) -> Vec<PartitionInfo> {
+    let mut volumes = Vec::new();
+    if json_str(disk, "fstype").is_some() || !mountpoints_from(disk).is_empty() {
+        volumes.extend(partition_from(disk));
+    }
+    collect_children(disk, &mut volumes);
+    volumes
+}
+
 fn collect_children(device: &Value, partitions: &mut Vec<PartitionInfo>) {
     let Some(children) = device.get("children").and_then(Value::as_array) else {
         return;
@@ -65,12 +75,12 @@ fn collect_children(device: &Value, partitions: &mut Vec<PartitionInfo>) {
 
 fn partition_from(device: &Value) -> Option<PartitionInfo> {
     let name = json_str(device, "name")?;
-    let mountpoint = json_str(device, "mountpoint").or_else(|| {
-        device
-            .get("mountpoints")
-            .and_then(Value::as_array)
-            .and_then(|values| values.iter().find_map(|value| value.as_str().map(str::to_string)))
-    });
+    let mountpoints = mountpoints_from(device);
+    let mountpoint = mountpoints
+        .iter()
+        .find(|value| *value == "/")
+        .or(mountpoints.first())
+        .cloned();
     let usage = mountpoint
         .as_deref()
         .filter(|value| value.starts_with('/'))
@@ -83,11 +93,33 @@ fn partition_from(device: &Value) -> Option<PartitionInfo> {
         label: json_str(device, "label"),
         uuid: json_str(device, "uuid"),
         mountpoint,
+        mountpoints,
         fs_total_bytes: usage.as_ref().map(|value| value.total_bytes),
         fs_used_bytes: usage.as_ref().map(|value| value.used_bytes),
         fs_available_bytes: usage.as_ref().map(|value| value.available_bytes),
         fs_use_percent: usage.as_ref().map(|value| value.use_percent),
     })
+}
+
+/// `mountpoints` lists every mount; older util-linux releases only have `mountpoint`.
+fn mountpoints_from(device: &Value) -> Vec<String> {
+    let listed = device
+        .get("mountpoints")
+        .and_then(Value::as_array)
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    if listed.is_empty() {
+        json_str(device, "mountpoint").into_iter().collect()
+    } else {
+        listed
+    }
 }
 
 fn json_str(value: &Value, key: &str) -> Option<String> {
@@ -151,4 +183,75 @@ fn nvme_controller_for(block_name: &str) -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn root_is_the_primary_mount_of_a_multi_mount_partition() {
+        let partition = partition_from(&json!({
+            "name": "nvme0n1p3",
+            "size": 509332160512u64,
+            "fstype": "btrfs",
+            "mountpoint": "/home",
+            "mountpoints": ["/home", "/"],
+        }))
+        .expect("partition");
+        assert_eq!(partition.mountpoint.as_deref(), Some("/"));
+        assert_eq!(partition.mountpoints, ["/home", "/"]);
+        assert!(partition.fs_total_bytes.is_some());
+    }
+
+    #[test]
+    fn keeps_the_first_mount_when_root_is_elsewhere() {
+        let partition = partition_from(&json!({
+            "name": "sda1",
+            "mountpoints": [null, "/specloupe-missing/data", "/specloupe-missing/backup"],
+        }))
+        .expect("partition");
+        assert_eq!(partition.mountpoint.as_deref(), Some("/specloupe-missing/data"));
+        assert_eq!(partition.mountpoints.len(), 2);
+    }
+
+    #[test]
+    fn lists_a_filesystem_written_straight_to_the_disk() {
+        let names = |disk: Value| {
+            volumes_of(&disk)
+                .into_iter()
+                .map(|volume| volume.name)
+                .collect::<Vec<_>>()
+        };
+        let unpartitioned = json!({
+            "name": "vda", "type": "disk", "fstype": "ext4", "mountpoints": ["/"],
+        });
+        assert_eq!(volumes_of(&unpartitioned)[0].mountpoint.as_deref(), Some("/"));
+        assert_eq!(names(unpartitioned), ["vda"]);
+
+        let encrypted = json!({
+            "name": "sdb", "type": "disk", "fstype": "crypto_LUKS", "mountpoints": [null],
+            "children": [{ "name": "cryptdata", "fstype": "xfs", "mountpoints": [null] }],
+        });
+        assert_eq!(names(encrypted), ["sdb", "cryptdata"]);
+
+        let partitioned = json!({
+            "name": "sda", "type": "disk", "fstype": null, "mountpoints": [null],
+            "children": [{ "name": "sda1", "fstype": "vfat", "mountpoints": [null] }],
+        });
+        assert_eq!(names(partitioned), ["sda1"]);
+    }
+
+    #[test]
+    fn supports_lsblk_without_a_mountpoints_array() {
+        let mounted = partition_from(&json!({ "name": "sda2", "mountpoint": "/" })).unwrap();
+        assert_eq!(mounted.mountpoints, ["/"]);
+
+        let unmounted =
+            partition_from(&json!({ "name": "sda3", "mountpoint": null, "mountpoints": [null] }))
+                .unwrap();
+        assert_eq!(unmounted.mountpoint, None);
+        assert!(unmounted.mountpoints.is_empty());
+    }
 }

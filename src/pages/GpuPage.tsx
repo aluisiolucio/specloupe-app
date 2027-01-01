@@ -214,8 +214,8 @@ export function GpuPage({ info, latest }: GpuPageProps) {
                         <span>{display.sizeCm ?? t.common.unknown}</span>
                       </div>
                       <div className="display-current">
-                        <span>{L.currentMode}</span>
-                        <strong>{display.currentMode ?? "—"}</strong>
+                        <span>{L.preferredMode}</span>
+                        <strong>{display.preferredMode ?? "—"}</strong>
                       </div>
                       {showModes && (
                         <div className="display-modes">

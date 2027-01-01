@@ -70,6 +70,17 @@ pub fn run_command(command: &str, args: &[&str]) -> Option<String> {
     }
 }
 
+/// Counts non-empty output lines. Unlike `run_command`, a successful command that prints
+/// nothing counts as zero rather than as missing data.
+pub fn count_command_lines(command: &str, args: &[&str]) -> Option<u64> {
+    let output = Command::new(command).args(args).output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    Some(text.lines().filter(|line| !line.trim().is_empty()).count() as u64)
+}
+
 pub fn first_line(text: &str) -> Option<String> {
     text.lines()
         .map(str::trim)
@@ -170,4 +181,40 @@ pub fn sorted_dir_names(path: impl AsRef<Path>) -> Vec<String> {
         .collect::<Vec<_>>();
     names.sort();
     names
+}
+
+#[cfg(test)]
+pub mod test_support {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    /// A throwaway sysfs-like tree, removed on drop.
+    pub struct Fixture {
+        root: PathBuf,
+    }
+
+    impl Fixture {
+        pub fn new(name: &str) -> Self {
+            let root = std::env::temp_dir()
+                .join(format!("specloupe-fixture-{}-{name}", std::process::id()));
+            fs::create_dir_all(&root).expect("create fixture");
+            Self { root }
+        }
+
+        pub fn path(&self, relative: impl AsRef<Path>) -> PathBuf {
+            self.root.join(relative)
+        }
+
+        pub fn write(&self, relative: &str, content: &str) {
+            let path = self.path(relative);
+            fs::create_dir_all(path.parent().expect("parent")).expect("create fixture directory");
+            fs::write(path, format!("{content}\n")).expect("write fixture file");
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
 }

@@ -68,9 +68,13 @@ pub struct CpuInfo {
 pub struct CacheInfo {
     pub level: u32,
     pub kind: String,
+    /// Size of one instance.
     pub size_bytes: u64,
+    /// Physical caches with this geometry.
+    pub instances: u32,
     pub ways: Option<u32>,
     pub line_size: Option<u32>,
+    /// CPUs sharing the first instance.
     pub shared_by: Option<String>,
 }
 
@@ -162,7 +166,8 @@ pub struct PcieLink {
 pub struct DisplayOutput {
     pub connector: String,
     pub status: String,
-    pub current_mode: Option<String>,
+    /// First mode listed by the kernel; sysfs does not expose the active one.
+    pub preferred_mode: Option<String>,
     pub modes: Vec<String>,
     pub monitor_name: Option<String>,
     pub size_cm: Option<String>,
@@ -205,7 +210,10 @@ pub struct PartitionInfo {
     pub fstype: Option<String>,
     pub label: Option<String>,
     pub uuid: Option<String>,
+    /// Primary mount point: `/` when present, otherwise the first one reported.
     pub mountpoint: Option<String>,
+    /// Every mount point; btrfs subvolumes and bind mounts share one partition.
+    pub mountpoints: Vec<String>,
     pub fs_total_bytes: Option<u64>,
     pub fs_used_bytes: Option<u64>,
     pub fs_available_bytes: Option<u64>,
@@ -352,6 +360,7 @@ pub struct SmartInfo {
 #[serde(rename_all = "camelCase")]
 pub struct LiveSnapshot {
     pub timestamp_ms: u64,
+    pub uptime_seconds: u64,
     pub cpu: CpuLive,
     pub memory: MemoryLive,
     pub gpus: Vec<GpuLive>,
@@ -366,6 +375,8 @@ pub struct LiveSnapshot {
 pub struct CpuLive {
     pub per_core: Vec<CoreLive>,
     pub package_temp_c: Option<f64>,
+    /// Sensor behind `package_temp_c`, such as "coretemp · Package id 0".
+    pub package_temp_source: Option<String>,
     pub package_power_w: Option<f64>,
     pub power_locked: bool,
     pub load_average: Vec<f64>,
@@ -387,6 +398,8 @@ pub struct MemoryLive {
     pub total_bytes: u64,
     pub used_bytes: u64,
     pub available_bytes: u64,
+    pub free_bytes: u64,
+    pub cached_bytes: u64,
     pub swap_total_bytes: u64,
     pub swap_used_bytes: u64,
 }
