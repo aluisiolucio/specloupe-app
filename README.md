@@ -21,13 +21,13 @@ Download the latest packages from the [releases page](https://github.com/aluisio
 
 | Format | Package | Install |
 | --- | --- | --- |
-| Debian / Ubuntu | `SpecLoupe_0.1.5_amd64.deb` | `sudo apt install ./SpecLoupe_0.1.5_amd64.deb` |
-| Fedora / RPM | `SpecLoupe-0.1.5-1.x86_64.rpm` | `sudo dnf install ./SpecLoupe-0.1.5-1.x86_64.rpm` |
-| Portable | `SpecLoupe_0.1.5_amd64.AppImage` | `chmod +x SpecLoupe_0.1.5_amd64.AppImage` then run it |
+| Debian / Ubuntu | `SpecLoupe_0.1.6_amd64.deb` | `sudo apt install ./SpecLoupe_0.1.6_amd64.deb` |
+| Fedora / RPM | `SpecLoupe-0.1.6-1.x86_64.rpm` | `sudo dnf install ./SpecLoupe-0.1.6-1.x86_64.rpm` |
+| Portable | `SpecLoupe_0.1.6_amd64.AppImage` | `chmod +x SpecLoupe_0.1.6_amd64.AppImage` then run it |
 
-Replace `0.1.5` with the version you downloaded. Upgrades use the same commands; `apt` and `dnf` replace the previous package. After installing the `.deb` or `.rpm`, launch **SpecLoupe** from your application menu.
+Replace `0.1.6` with the version you downloaded. Upgrades use the same commands; `apt` and `dnf` replace the previous package. After installing the `.deb` or `.rpm`, launch **SpecLoupe** from your application menu.
 
-The AppImage is self-contained but needs FUSE. If FUSE is unavailable, run it with `APPIMAGE_EXTRACT_AND_RUN=1 ./SpecLoupe_0.1.5_amd64.AppImage`.
+The AppImage is self-contained but needs FUSE. If FUSE is unavailable, run it with `APPIMAGE_EXTRACT_AND_RUN=1 ./SpecLoupe_0.1.6_amd64.AppImage`.
 
 Each release lists SHA-256 checksums in the release notes. Verify a downloaded package with `sha256sum`.
 
@@ -62,7 +62,7 @@ dpkg -s spec-loupe       # Debian: package is not installed
 Delete the AppImage file. If AppImageLauncher moved it into `~/Applications`, remove that copy and its menu entry:
 
 ```bash
-rm -f ~/Applications/SpecLoupe_0.1.5_amd64.AppImage
+rm -f ~/Applications/SpecLoupe_0.1.6_amd64.AppImage
 rm -f ~/.local/share/applications/*SpecLoupe*.desktop
 ```
 
