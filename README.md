@@ -210,6 +210,24 @@ npm run tauri build
 
 The binary is named `specloupe`, the `.deb`/`.rpm` package `spec-loupe` and the repository `specloupe-app`. Tauri app identifier: `io.github.aluisiolucio.SpecLoupe`.
 
+### Tests and releases
+
+```bash
+npm test
+cargo test --lib --manifest-path src-tauri/Cargo.toml
+```
+
+GitHub Actions runs both for every pull request and builds the packages on Debian 12, so they also install on older distributions.
+
+To release, set the new version in `package.json`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json` and `src/i18n/en.ts`, run `npm install` and a Cargo build to refresh the lock files, and check the result with `scripts/check-version.sh v0.1.6`. Once that is on `main`, push the matching tag:
+
+```bash
+git tag -a v0.1.6 -m "SpecLoupe v0.1.6"
+git push origin v0.1.6
+```
+
+The workflow opens a **draft** release with the packages and checksums. Write the notes there, then publish it.
+
 ### Browser preview
 
 The frontend also runs without the Rust backend:
