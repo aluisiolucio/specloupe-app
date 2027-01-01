@@ -46,6 +46,7 @@ export function OverviewPage({ info, latest, history, paused }: OverviewPageProp
   const loadNow = cpuLoad(latest);
   const packageTemp = latest?.cpu.packageTempC ?? null;
   const frequency = cpuFrequency(latest) ?? info.cpu.currentMhz;
+  const uptimeSeconds = latest?.uptimeSeconds ?? info.overview.uptimeSeconds;
   const memory = memoryUsage(latest);
   const memoryPct = memory?.percent ?? (info.memory.totalBytes > 0
     ? (info.memory.usedBytes / info.memory.totalBytes) * 100
@@ -101,7 +102,7 @@ export function OverviewPage({ info, latest, history, paused }: OverviewPageProp
             </div>
             <div>
               <span className="hero-fact-label">{L.uptime}</span>
-              <strong>{uptime(info.overview.uptimeSeconds)}</strong>
+              <strong>{uptime(uptimeSeconds)}</strong>
             </div>
             <div>
               <span className="hero-fact-label">{L.chassis}</span>
@@ -160,7 +161,7 @@ export function OverviewPage({ info, latest, history, paused }: OverviewPageProp
           min={20}
           max={100}
           tone={packageTemp !== null && packageTemp > 82 ? "danger" : "accent"}
-          footRight={latest ? "package id 0" : t.common.noData}
+          footRight={latest?.cpu.packageTempSource ?? t.common.noData}
         />
         <MetricCard
           label={L.memoryUsed}
@@ -191,7 +192,7 @@ export function OverviewPage({ info, latest, history, paused }: OverviewPageProp
             <SpecRow label={L.hostname} value={text(info.overview.hostname)} />
             <SpecRow label={L.os} value={text(info.overview.osName)} mono={false} />
             <SpecRow label={L.kernel} value={text(info.overview.kernel)} />
-            <SpecRow label={L.uptime} value={uptime(info.overview.uptimeSeconds)} />
+            <SpecRow label={L.uptime} value={uptime(uptimeSeconds)} />
             <SpecRow
               label={L.booted}
               value={new Intl.DateTimeFormat("en-US", {
@@ -259,7 +260,7 @@ export function OverviewPage({ info, latest, history, paused }: OverviewPageProp
             <span><i className="dot-seg dot-free" />Available {bytes(latest?.memory.availableBytes ?? info.memory.availableBytes)}</span>
           </div>
           <SpecList className="spec-list-compact">
-            <SpecRow label={L.cached} value={bytes(info.memory.cachedBytes)} />
+            <SpecRow label={L.cached} value={bytes(latest?.memory.cachedBytes ?? info.memory.cachedBytes)} />
             <SpecRow
               label={L.swapTotal}
               value={`${bytes(info.memory.swapTotalBytes)}`}

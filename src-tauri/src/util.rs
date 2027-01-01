@@ -70,6 +70,17 @@ pub fn run_command(command: &str, args: &[&str]) -> Option<String> {
     }
 }
 
+/// Counts non-empty output lines. Unlike `run_command`, a successful command that prints
+/// nothing counts as zero rather than as missing data.
+pub fn count_command_lines(command: &str, args: &[&str]) -> Option<u64> {
+    let output = Command::new(command).args(args).output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    Some(text.lines().filter(|line| !line.trim().is_empty()).count() as u64)
+}
+
 pub fn first_line(text: &str) -> Option<String> {
     text.lines()
         .map(str::trim)

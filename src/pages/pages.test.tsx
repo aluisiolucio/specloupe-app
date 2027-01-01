@@ -2,12 +2,16 @@ import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
+import { TopBar } from "../components/TopBar";
 import type { PrivilegedState } from "../hooks/usePrivileged";
-import { demoPrivilegedInfo, demoSystemInfo } from "../lib/demo";
+import { demoLiveTick, demoPrivilegedInfo, demoSystemInfo } from "../lib/demo";
 import type { PrivilegedInfo, StorageDisk, SystemInfo } from "../lib/types";
 import { BoardPage } from "./BoardPage";
 import { CpuPage } from "./CpuPage";
+import { GpuPage } from "./GpuPage";
+import { MemoryPage } from "./MemoryPage";
 import { OverviewPage } from "./OverviewPage";
+import { SensorsPage } from "./SensorsPage";
 import { StoragePage } from "./StoragePage";
 
 /** Visible text, with element boundaries collapsed to " | ". */
@@ -108,4 +112,78 @@ describe("Motherboard serial", () => {
     data.dmi!.board.fields = [];
     expect(page(data)).toContain("Board serial | Locked |");
   });
+});
+
+describe("Memory capacity", () => {
+  const page = (data: PrivilegedInfo | null) => {
+    const live = demoLiveTick(Date.now(), 0);
+    live.memory.totalBytes = 15.1 * 1024 ** 3;
+    live.memory.freeBytes = 1.25 * 1024 ** 3;
+    live.memory.cachedBytes = 4.75 * 1024 ** 3;
+    return visibleText(
+      <MemoryPage info={demoSystemInfo()} latest={live} privileged={privileged(data)} />,
+    );
+  };
+
+  it("separates installed modules from what the kernel can use", () => {
+    expect(page(demoPrivilegedInfo())).toContain("16.0 GiB installed · 15.1 GiB usable");
+  });
+
+  it("does not guess capacity or type before authorization", () => {
+    const content = page(null);
+    expect(content).not.toMatch(/GiB installed|\| DDR/);
+    expect(content).toContain("15.1 GiB usable");
+  });
+
+  it("shows live free and cached memory", () => {
+    expect(page(null)).toContain("Cached 4.8 GiB");
+    expect(page(null)).toContain("Free 1.3 GiB");
+  });
+});
+
+it("names the sensor behind the package temperature", () => {
+  const live = demoLiveTick(Date.now(), 0);
+  live.cpu.packageTempSource = "k10temp · Tctl";
+  const info = demoSystemInfo();
+  const pages = [
+    <SensorsPage info={info} latest={live} history={[live]} paused={false} />,
+    <OverviewPage info={info} latest={live} history={[live]} paused={false} />,
+  ];
+  for (const content of pages.map(visibleText)) {
+    expect(content).toContain("k10temp · Tctl");
+    expect(content).not.toMatch(/package id 0 \|/);
+  }
+});
+
+it("keeps uptime running on the Overview", () => {
+  const live = demoLiveTick(Date.now(), 0);
+  live.uptimeSeconds = 9 * 86400;
+  const content = visibleText(
+    <OverviewPage info={demoSystemInfo()} latest={live} history={[live]} paused={false} />,
+  );
+  expect(content.match(/Uptime \| 9d 00h 00m/g)).toHaveLength(2);
+});
+
+it("does not present the preferred display mode as the active one", () => {
+  const content = visibleText(<GpuPage info={demoSystemInfo()} latest={null} />);
+  expect(content).toContain("Preferred mode | 1920x1200");
+  expect(content).not.toContain("Current mode");
+});
+
+it("offers a refresh that locks while reading", () => {
+  const bar = (refreshing: boolean) =>
+    renderToStaticMarkup(
+      <TopBar
+        active="storage"
+        overview={demoSystemInfo().overview}
+        demo={false}
+        paused={false}
+        refreshing={refreshing}
+        onRefresh={() => {}}
+        onExport={() => {}}
+      />,
+    );
+  expect(bar(false)).toContain("Refresh</button>");
+  expect(bar(false)).not.toContain("disabled");
+  expect(bar(true)).toMatch(/disabled=""[^>]*>.*Reading<\/button>/s);
 });

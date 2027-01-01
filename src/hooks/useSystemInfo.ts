@@ -18,6 +18,8 @@ export function useSystemInfo() {
     demo: !isTauri(),
   });
 
+  // Also used to refresh: the previous reading stays available while the new one loads,
+  // and survives a failed attempt.
   const load = useCallback(async () => {
     setState((previous) => ({ ...previous, loading: true, error: null }));
     try {

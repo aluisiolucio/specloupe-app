@@ -20,7 +20,7 @@ Legend:
 | `osName` | Overview hero + identity, MD | Duplicated with Software → distribution |
 | `kernel` | Overview hero + identity, MD | Duplicated with Software → kernel |
 | `architecture` | Board page, MD | Duplicated with Software → architecture |
-| `uptimeSeconds` | Overview hero + identity, MD | Useful |
+| `uptimeSeconds` | Overview hero + identity, MD | Useful; taken from the live sample once available |
 | `bootTimeUnix` | Overview identity, MD | Low value, but cheap |
 | `vendor` | Overview identity, MD | Useful |
 | `product` | Overview hero + identity, MD | Useful |
@@ -61,9 +61,9 @@ Legend:
 | `topology.maxMhz/currentMhz` | Core tiles (“max” + live clock) | Useful |
 | `vulnerabilities.name/status/level` | Vulnerabilities card, MD | Security-relevant |
 | Live per-core usage/frequency | Overview, Sensors, live tables | Useful |
-| Live package temp/power | Overview, Sensors, MD latest sample | Useful |
+| Live package temp/power | Overview, Sensors, MD latest sample | Useful; `packageTempSource` names the sensor |
 | Live load average / process count | Sensors, MD latest sample | Useful |
-| Live governor | Sensors, MD latest sample | Useful |
+| Live governor | Sensors | Useful |
 
 ## 3. Motherboard & firmware (`Board`)
 
@@ -111,7 +111,7 @@ need (`Address`, `Runtime Size`, `ROM Size`, `Asset Tag`, `SKU Number`, etc.).
 | `maxSpeed` | SMBIOS processors card | Duplicate of CPU max clock |
 | `currentSpeed` | SMBIOS processors card | Duplicate of CPU current clock |
 | `coreCount` / `threadCount` | SMBIOS processors card | Duplicate of CPU |
-| `l2Cache` / `l3Cache` | SMBIOS processors card | Useful but duplicate of cache table |
+| `l2Cache` / `l3Cache` | SMBIOS processors card | Installed size, resolved through the type 7 cache records |
 
 ## 4. Memory (`Memory`)
 
@@ -122,8 +122,8 @@ need (`Address`, `Runtime Size`, `ROM Size`, `Asset Tag`, `SKU Number`, etc.).
 | `totalBytes` | Allocation hero + spec list, Overview, MD | Useful |
 | `availableBytes` | Allocation hero + spec list, MD | Useful |
 | `usedBytes` | Allocation hero + spec list, Overview, MD | Useful |
-| `freeBytes` | Allocation spec list, MD | Useful |
-| `cachedBytes` | Allocation legend + spec list, Overview, MD | Useful |
+| `freeBytes` | Allocation spec list (live), MD | Useful |
+| `cachedBytes` | Allocation legend + spec list, Overview (live), MD | Useful |
 | `buffersBytes` | JSON export and MD | Kept in the data model; no longer a UI row |
 | `sharedBytes` | JSON export and MD | Kept in the data model; no longer a UI row |
 | `swapTotalBytes` | Allocation spec list, MD | Useful |
@@ -162,16 +162,16 @@ need (`Address`, `Runtime Size`, `ROM Size`, `Asset Tag`, `SKU Number`, etc.).
 | `driver` | Showcase tag + device card, MD | Useful |
 | `modules` | Device card, MD | Enthusiast detail |
 | `vramBytes` | Showcase readout + video memory note, MD | Useful |
-| `vramShared` | Shared-memory tag + note, MD | Useful on iGPUs |
+| `vramShared` | Shared-memory tag + note, MD | Intel integrated GPUs only |
 | `drmCard` | Device card | Low value |
 | `pcie.currentSpeed/currentWidth` | PCIe card, MD | Useful |
 | `pcie.maxSpeed/maxWidth` | PCIe card | Useful for link health |
-| Display `connector/status/currentMode/monitorName` | Displays card, MD | Useful |
+| Display `connector/status/preferredMode/monitorName` | Displays card, MD | Useful |
 | Display `sizeCm` | Displays card | Low value |
 | Display `modes` | Displays card, behind **Show display modes** | Full list kept in JSON export |
 | OpenGL `name/vendor/renderer/version/apiVersion/memory/unified` | OpenGL card, MD | Useful, but often duplicates Vulkan |
 | Vulkan `name/vendor/renderer/version/apiVersion/memory/unified` | Vulkan card, MD | Useful, but often duplicates OpenGL |
-| Live GPU frequency | GPU showcase + Sensors, MD latest sample | Useful |
+| Live GPU frequency | GPU showcase + Sensors | Useful |
 | Live GPU temperature/usage | GPU showcase | Useful |
 
 ## 6. Storage (`Storage`)
@@ -190,7 +190,7 @@ need (`Address`, `Runtime Size`, `ROM Size`, `Asset Tag`, `SKU Number`, etc.).
 | `removable` | Removable tag | Useful |
 | `state` | State row, MD | Useful |
 | `temperatureC` | Header tag + temp row, MD | Useful |
-| Partitions | Table | See below |
+| Partitions | Table | See below; a filesystem without a partition table is listed under the disk name |
 
 ### Partitions
 
@@ -219,7 +219,7 @@ need (`Address`, `Runtime Size`, `ROM Size`, `Asset Tag`, `SKU Number`, etc.).
 | `powerOnHours` | SMART strip, MD | Useful |
 | `powerCycles` | SMART strip, MD | Useful |
 | `percentageUsed` | SMART strip, MD | Useful |
-| `dataWrittenBytes` | SMART strip, MD | Useful |
+| `dataWrittenBytes` | SMART strip, MD | ATA unit comes from the attribute name; `DASH` when unrecognized |
 | `mediaErrors` | SMART strip, MD | Useful |
 | `reallocatedSectors` | SMART strip + MD only when > 0 | Amber warning |
 | `pendingSectors` | SMART strip + MD only when > 0 | Red warning |
@@ -263,7 +263,7 @@ need (`Address`, `Runtime Size`, `ROM Size`, `Asset Tag`, `SKU Number`, etc.).
 | `bootMode` | Kernel card + header tag, MD | Useful |
 | `secureBoot` | Kernel card + header tag, MD | Useful |
 | `virtualization` | Kernel card, MD | Useful |
-| `kernelCmdline` | Kernel card, behind **Show advanced details** | Long; low value outside debugging |
+| `kernelCmdline` | Kernel card, behind **Show advanced details**; MD | UUIDs and network addresses redacted by default in exports |
 | `desktop` | Session card, MD | Useful |
 | `sessionType` | Session card, MD | Useful |
 | `shell` | Session card, MD | Low value |
@@ -290,13 +290,13 @@ need (`Address`, `Runtime Size`, `ROM Size`, `Asset Tag`, `SKU Number`, etc.).
 | `cpu.powerLocked` | Sensors lock state, MD | Useful |
 | `cpu.loadAverage` | Sensors kernel context, MD | Useful |
 | `cpu.governor` | Sensors kernel context, MD | Useful |
-| `memory.total/used/available/swapTotal/swapUsed` | Overview, Sensors, MD | Some values duplicate static memory page |
+| `memory.total/used/available/free/cached/swapTotal/swapUsed` | Overview, Memory, Sensors, MD | Some values duplicate static memory page |
 | `gpus.pciAddress/freqMhz/tempC/usagePercent` | GPU page, Sensors (frequency) | Useful |
 | `temperatures.source/label/valueC` | Sensors temperature list, MD | Useful; can be a long list |
-| `fans.source/label/rpm` | Sensors fan list, MD (first fan only) | Useful |
+| `fans.source/label/rpm` | Sensors fan list, MD (primary fan only) | Useful; stopped fans read 0 RPM |
 | `battery.name` | Battery card | Useful |
 | `battery.capacityPercent` | Sensors metric + battery card, MD | Useful |
-| `battery.status` | Battery tag, MD | Useful |
+| `battery.status` | Battery tag | Useful |
 | `battery.voltageV` | Battery card | Useful |
 | `battery.powerW` | Battery card | From `power_now`, or current × voltage |
 | `battery.energyNowWh` | Battery card | From `energy_now`, or charge × design voltage |

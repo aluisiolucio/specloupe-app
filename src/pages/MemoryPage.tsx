@@ -6,6 +6,7 @@ import { Tag } from "../components/Tag";
 import type { PrivilegedState } from "../hooks/usePrivileged";
 import { t, L } from "../i18n/en";
 import { bytes, pct, text } from "../lib/format";
+import { installedMemory } from "../lib/memory";
 import type { DimmInfo, LiveSnapshot, SystemInfo } from "../lib/types";
 
 interface MemoryPageProps {
@@ -22,28 +23,37 @@ export function MemoryPage({ info, latest, privileged }: MemoryPageProps) {
   const total = latest?.memory.totalBytes ?? info.memory.totalBytes;
   const used = latest?.memory.usedBytes ?? info.memory.usedBytes;
   const available = latest?.memory.availableBytes ?? info.memory.availableBytes;
+  const free = latest?.memory.freeBytes ?? info.memory.freeBytes;
+  const cached = latest?.memory.cachedBytes ?? info.memory.cachedBytes;
   const swapTotal = latest?.memory.swapTotalBytes ?? info.memory.swapTotalBytes;
   const swapUsed =
     latest?.memory.swapUsedBytes ??
     Math.max(0, info.memory.swapTotalBytes - info.memory.swapFreeBytes);
 
   const usedPct = total > 0 ? (used / total) * 100 : 0;
-  const cachedPct = Math.min(100 - usedPct, total > 0 ? (info.memory.cachedBytes / total) * 100 : 0);
+  const cachedPct = Math.min(100 - usedPct, total > 0 ? (cached / total) * 100 : 0);
   const freePct = Math.max(0, 100 - usedPct - cachedPct);
   const modules = privileged.data?.dmi?.memoryDevices ?? [];
   const populated = modules.filter((module) => module.populated);
   const freeSlots = modules.filter((module) => !module.populated);
-  const memoryType = populated[0]?.kind ?? "DDR";
+  const memoryType = populated[0]?.kind;
+  const installed = installedMemory(modules);
+  const capacity = [
+    installed === null ? null : `${bytes(installed)} installed`,
+    `${bytes(total)} usable`,
+    `${bytes(used)} in use`,
+    `${bytes(swapTotal)} swap`,
+  ];
 
   return (
     <div className="page">
       <PageIntro
         eyebrow="04 — Memory subsystem"
         title="Memory"
-        description={`${bytes(info.memory.totalBytes)} installed · ${bytes(used)} in use · ${bytes(swapTotal)} swap`}
+        description={capacity.filter(Boolean).join(" · ")}
         aside={
           <div className="tag-row">
-            <Tag tone="accent">{memoryType}</Tag>
+            {memoryType && <Tag tone="accent">{memoryType}</Tag>}
             {modules.length > 0 && (
               <Tag tone={freeSlots.length > 0 ? "warn" : "muted"}>
                 {freeSlots.length > 0
@@ -75,8 +85,8 @@ export function MemoryPage({ info, latest, privileged }: MemoryPageProps) {
             </div>
             <div className="usage-legend">
               <span><i className="dot-seg dot-used" />Used {bytes(used)}</span>
-              <span><i className="dot-seg dot-cached" />Cached {bytes(info.memory.cachedBytes)}</span>
-              <span><i className="dot-seg dot-free" />Free {bytes(info.memory.freeBytes)}</span>
+              <span><i className="dot-seg dot-cached" />Cached {bytes(cached)}</span>
+              <span><i className="dot-seg dot-free" />Free {bytes(free)}</span>
             </div>
           </div>
 
@@ -84,8 +94,8 @@ export function MemoryPage({ info, latest, privileged }: MemoryPageProps) {
             <SpecRow label={L.total} value={bytes(total)} />
             <SpecRow label={L.used} value={bytes(used)} tone="accent" />
             <SpecRow label={L.available} value={bytes(available)} />
-            <SpecRow label={L.free} value={bytes(info.memory.freeBytes)} />
-            <SpecRow label={L.cached} value={bytes(info.memory.cachedBytes)} />
+            <SpecRow label={L.free} value={bytes(free)} />
+            <SpecRow label={L.cached} value={bytes(cached)} />
             <SpecRow label={L.swapTotal} value={bytes(swapTotal)} />
             <SpecRow label={L.swapUsed} value={bytes(swapUsed)} />
           </SpecList>

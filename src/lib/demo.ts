@@ -109,9 +109,11 @@ function network(): NetInterface[] {
   ];
 }
 
+const DEMO_UPTIME_SECONDS = 148_322;
+
 export function demoSystemInfo(): SystemInfo {
   const now = Math.floor(Date.now() / 1000);
-  const uptimeSeconds = 148_322;
+  const uptimeSeconds = DEMO_UPTIME_SECONDS;
 
   return {
     overview: {
@@ -285,7 +287,7 @@ export function demoSystemInfo(): SystemInfo {
           {
             connector: "eDP-1",
             status: "connected",
-            currentMode: "1920x1200",
+            preferredMode: "1920x1200",
             modes: ["1920x1200", "1920x1080", "1680x1050", "1600x1200", "1280x800"],
             monitorName: "BOE 0x0BCA",
             sizeCm: "34 × 22 cm",
@@ -293,7 +295,7 @@ export function demoSystemInfo(): SystemInfo {
           {
             connector: "DP-1",
             status: "disconnected",
-            currentMode: null,
+            preferredMode: null,
             modes: [],
             monitorName: null,
             sizeCm: null,
@@ -301,7 +303,7 @@ export function demoSystemInfo(): SystemInfo {
           {
             connector: "HDMI-A-1",
             status: "disconnected",
-            currentMode: null,
+            preferredMode: null,
             modes: [],
             monitorName: null,
             sizeCm: null,
@@ -501,8 +503,8 @@ export function demoPrivilegedInfo(): PrivilegedInfo {
           currentSpeed: "2600 MHz",
           coreCount: "10",
           threadCount: "16",
-          l2Cache: "2048 KB",
-          l3Cache: "24576 KB",
+          l2Cache: "9728 kB",
+          l3Cache: "24 MB",
         },
       ],
     },
@@ -557,9 +559,11 @@ export function demoLiveTick(timestampMs: number, tick: number): LiveSnapshot {
 
   return {
     timestampMs,
+    uptimeSeconds: DEMO_UPTIME_SECONDS + tick,
     cpu: {
       perCore,
       packageTempC: packageTemp,
+      packageTempSource: "coretemp · Package id 0",
       packagePowerW: null,
       powerLocked: true,
       loadAverage: [0.62 + Math.sin(tick / 20) * 0.2, 0.78, 0.91],
@@ -569,6 +573,8 @@ export function demoLiveTick(timestampMs: number, tick: number): LiveSnapshot {
       totalBytes: 16 * GIB,
       usedBytes: memoryUsed,
       availableBytes: 16 * GIB - memoryUsed,
+      freeBytes: 2.9 * GIB,
+      cachedBytes: 5.6 * GIB,
       swapTotalBytes: 8 * GIB,
       swapUsedBytes: 42 * MIB,
     },

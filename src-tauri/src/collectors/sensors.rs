@@ -3,12 +3,13 @@ use std::fs;
 use std::path::Path;
 use std::time::Instant;
 
-use crate::collectors::gpu;
+use crate::collectors::{gpu, memory};
 use crate::models::{
     BatteryLive, CoreLive, CpuLive, FanReading, GpuLive, LiveSnapshot, MemoryLive, TempReading,
 };
 use crate::util::{
     command_exists, now_millis, read_i64, read_trim, read_u64, run_command, sorted_dir_names,
+    uptime_seconds,
 };
 
 /// Physical core address as the kernel reports it: (package id, core id).
@@ -37,21 +38,7 @@ impl LiveSampler {
         let cpu_times = read_cpu_times();
         let frequencies = read_core_frequencies();
         let (temperatures, core_temperatures) = read_temperatures(Path::new("/sys/class/hwmon"));
-        let package_temp = temperatures
-            .iter()
-            .find(|reading| {
-                reading.source == "coretemp" && reading.label.eq_ignore_ascii_case("Package id 0")
-            })
-            .map(|reading| reading.value_c)
-            .or_else(|| {
-                temperatures
-                    .iter()
-                    .filter(|reading| {
-                        reading.source == "coretemp" || reading.source == "k10temp"
-                    })
-                    .map(|reading| reading.value_c)
-                    .reduce(f64::max)
-            });
+        let package_temp = package_temperature(&temperatures);
 
         let mut per_core = Vec::new();
         for current in &cpu_times {
@@ -86,16 +73,19 @@ impl LiveSampler {
         let (package_power_w, power_locked) = self.read_rapl_power();
         let memory = read_memory();
         let battery = read_battery(Path::new("/sys/class/power_supply"));
-        let fans = read_fans();
+        let fans = read_fans(Path::new("/sys/class/hwmon"));
         let gpus = read_gpus();
         let load_average = read_load_average();
         let governor = read_trim("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor");
 
         LiveSnapshot {
             timestamp_ms: now_millis(),
+            uptime_seconds: uptime_seconds(),
             cpu: CpuLive {
                 per_core,
-                package_temp_c: package_temp,
+                package_temp_c: package_temp.map(|reading| reading.value_c),
+                package_temp_source: package_temp
+                    .map(|reading| format!("{} · {}", reading.source, reading.label)),
                 package_power_w,
                 power_locked,
                 load_average,
@@ -172,7 +162,8 @@ fn parse_cpu_times(text: &str) -> Vec<CpuTimes> {
             continue;
         }
         let idle = numbers.get(3).copied().unwrap_or(0) + numbers.get(4).copied().unwrap_or(0);
-        let total = numbers.iter().sum();
+        // Fields 9 and 10 (guest, guest_nice) are already included in user and nice.
+        let total = numbers.iter().take(8).sum();
         values.push(CpuTimes { id, total, idle });
     }
     values
@@ -194,6 +185,20 @@ fn read_core_frequencies() -> HashMap<u32, f64> {
         }
     }
     values
+}
+
+/// The sensor that stands for the whole CPU. k10temp's Tctl can carry a fan-control
+/// offset, so Tdie wins when a part exposes both.
+fn package_temperature(temperatures: &[TempReading]) -> Option<&TempReading> {
+    let cpu = || {
+        temperatures
+            .iter()
+            .filter(|reading| reading.source == "coretemp" || reading.source == "k10temp")
+    };
+    ["Package id 0", "Tdie", "Tctl"]
+        .iter()
+        .find_map(|label| cpu().find(|reading| reading.label.eq_ignore_ascii_case(label)))
+        .or_else(|| cpu().max_by(|left, right| left.value_c.total_cmp(&right.value_c)))
 }
 
 fn read_core_key(cpu_root: &Path, id: u32) -> Option<CoreKey> {
@@ -260,10 +265,11 @@ fn core_temperatures_from(readings: &[TempReading]) -> Vec<(CoreKey, f64)> {
         .collect()
 }
 
-fn read_fans() -> Vec<FanReading> {
+/// A stopped fan reads 0 RPM, which is a measurement and not a missing sensor.
+fn read_fans(hwmon_root: &Path) -> Vec<FanReading> {
     let mut readings = Vec::new();
-    for hwmon in sorted_dir_names("/sys/class/hwmon") {
-        let base = format!("/sys/class/hwmon/{hwmon}");
+    for hwmon in sorted_dir_names(hwmon_root) {
+        let base = hwmon_root.join(&hwmon).to_string_lossy().into_owned();
         let source = read_trim(format!("{base}/name")).unwrap_or_else(|| hwmon.clone());
         for entry in sorted_dir_names(&base) {
             let Some(index) = entry
@@ -275,9 +281,6 @@ fn read_fans() -> Vec<FanReading> {
             let Some(rpm) = read_u64(format!("{base}/{entry}")) else {
                 continue;
             };
-            if rpm == 0 {
-                continue;
-            }
             let label = read_trim(format!("{base}/fan{index}_label"))
                 .unwrap_or_else(|| format!("Fan {index}"));
             readings.push(FanReading {
@@ -291,42 +294,16 @@ fn read_fans() -> Vec<FanReading> {
 }
 
 fn read_memory() -> MemoryLive {
-    let values = read_meminfo();
-    let get = |key: &str| values.get(key).copied().unwrap_or(0) * 1024;
-    let total = get("MemTotal");
-    let available = if values.contains_key("MemAvailable") {
-        get("MemAvailable")
-    } else {
-        get("MemFree") + get("Buffers") + get("Cached")
-    };
-    let swap_total = get("SwapTotal");
-    let swap_free = get("SwapFree");
+    let memory = memory::collect();
     MemoryLive {
-        total_bytes: total,
-        used_bytes: total.saturating_sub(available),
-        available_bytes: available,
-        swap_total_bytes: swap_total,
-        swap_used_bytes: swap_total.saturating_sub(swap_free),
+        total_bytes: memory.total_bytes,
+        used_bytes: memory.used_bytes,
+        available_bytes: memory.available_bytes,
+        free_bytes: memory.free_bytes,
+        cached_bytes: memory.cached_bytes,
+        swap_total_bytes: memory.swap_total_bytes,
+        swap_used_bytes: memory.swap_total_bytes.saturating_sub(memory.swap_free_bytes),
     }
-}
-
-fn read_meminfo() -> HashMap<String, u64> {
-    let mut values = HashMap::new();
-    let Ok(text) = fs::read_to_string("/proc/meminfo") else {
-        return values;
-    };
-    for line in text.lines() {
-        let Some((key, rest)) = line.split_once(':') else {
-            continue;
-        };
-        let Some(value) = rest.split_whitespace().next() else {
-            continue;
-        };
-        if let Ok(value) = value.parse::<u64>() {
-            values.insert(key.to_string(), value);
-        }
-    }
-    values
 }
 
 fn read_load_average() -> Vec<f64> {
@@ -417,23 +394,37 @@ fn read_gpus() -> Vec<GpuLive> {
                 "--format=csv,noheader,nounits",
             ],
         ) {
-            for line in output.lines() {
-                let parts = line.split(',').map(str::trim).collect::<Vec<_>>();
-                if parts.len() < 4 {
-                    continue;
-                }
-                let bus = parts[0].split(':').skip(1).collect::<Vec<_>>().join(":");
-                let pci_address = format!("0000:{bus}");
-                values.push(GpuLive {
-                    pci_address,
-                    freq_mhz: parts[1].parse::<f64>().ok(),
-                    temp_c: parts[2].parse::<f64>().ok(),
-                    usage_percent: parts[3].parse::<f64>().ok(),
-                });
-            }
+            merge_nvidia_readings(&mut values, &output);
         }
     }
     values
+}
+
+/// NVIDIA cards also have a DRM node, which carries none of these counters, so the
+/// nvidia-smi values belong to that entry rather than to a second one.
+fn merge_nvidia_readings(values: &mut Vec<GpuLive>, output: &str) {
+    for line in output.lines() {
+        let parts = line.split(',').map(str::trim).collect::<Vec<_>>();
+        if parts.len() < 4 {
+            continue;
+        }
+        let Some(pci_address) = gpu::normalize_pci_address(parts[0]) else {
+            continue;
+        };
+        let reading = GpuLive {
+            pci_address,
+            freq_mhz: parts[1].parse::<f64>().ok(),
+            temp_c: parts[2].parse::<f64>().ok(),
+            usage_percent: parts[3].parse::<f64>().ok(),
+        };
+        match values
+            .iter_mut()
+            .find(|value| value.pci_address == reading.pci_address)
+        {
+            Some(value) => *value = reading,
+            None => values.push(reading),
+        }
+    }
 }
 
 fn read_gpu_temperature(card_base: &str) -> Option<f64> {
@@ -543,6 +534,63 @@ cpufreq 1 2 3 4 5
     }
 
     #[test]
+    fn guest_time_is_not_counted_twice() {
+        // 300 of the 400 user ticks ran a virtual machine.
+        let times = parse_cpu_times("cpu0 400 0 100 500 0 0 0 0 300 0\n");
+        assert_eq!(times[0].total, 1000);
+        assert_eq!(times[0].idle, 500);
+    }
+
+    fn reading(source: &str, label: &str, value_c: f64) -> TempReading {
+        TempReading {
+            source: source.to_string(),
+            label: label.to_string(),
+            value_c,
+        }
+    }
+
+    #[test]
+    fn picks_the_sensor_that_represents_the_package() {
+        let label = |readings: &[TempReading]| {
+            package_temperature(readings).map(|reading| reading.label.clone())
+        };
+        let intel = [
+            reading("coretemp", "Core 0", 71.0),
+            reading("coretemp", "Package id 0", 70.0),
+            reading("nvme", "Composite", 90.0),
+        ];
+        assert_eq!(label(&intel).as_deref(), Some("Package id 0"));
+
+        let amd = [reading("k10temp", "Tccd1", 66.0), reading("k10temp", "Tctl", 62.0)];
+        assert_eq!(label(&amd).as_deref(), Some("Tctl"));
+
+        let offset_amd = [reading("k10temp", "Tctl", 90.0), reading("k10temp", "Tdie", 63.0)];
+        assert_eq!(label(&offset_amd).as_deref(), Some("Tdie"));
+
+        assert_eq!(label(&[reading("nvme", "Composite", 40.0)]), None);
+    }
+
+    #[test]
+    fn nvidia_readings_fill_the_existing_drm_entry() {
+        let drm = |address: &str, freq_mhz| GpuLive {
+            pci_address: address.to_string(),
+            freq_mhz,
+            ..Default::default()
+        };
+        let mut values = vec![drm("0000:00:02.0", Some(300.0)), drm("0000:0a:00.0", None)];
+        merge_nvidia_readings(
+            &mut values,
+            "00000000:0A:00.0, 1980, 61, 43\n00000000:0B:00.0, 210, 40, [N/A]\n",
+        );
+        assert_eq!(values.len(), 3);
+        assert_eq!(values[0].freq_mhz, Some(300.0));
+        assert_eq!(values[1].temp_c, Some(61.0));
+        assert_eq!(values[1].usage_percent, Some(43.0));
+        assert_eq!(values[2].pci_address, "0000:0b:00.0");
+        assert_eq!(values[2].usage_percent, None);
+    }
+
+    #[test]
     fn maps_coretemp_labels_to_kernel_core_ids_per_package() {
         let fixture = Fixture::new("coretemp");
         for (hwmon, package, core_four) in [("hwmon2", "0", "47000"), ("hwmon10", "1", "61000")] {
@@ -570,6 +618,16 @@ cpufreq 1 2 3 4 5
         let key = read_core_key(&fixture.path("cpu"), 2).expect("topology");
         assert_eq!(cores.get(&key), Some(&47.0));
         assert_eq!(read_core_key(&fixture.path("cpu"), 3), None);
+    }
+
+    #[test]
+    fn keeps_stopped_fans() {
+        let fixture = Fixture::new("fans");
+        fixture.write("hwmon1/name", "thinkpad");
+        fixture.write("hwmon1/fan1_input", "0");
+        fixture.write("hwmon1/fan2_input", "2400");
+        let fans = read_fans(&fixture.path(""));
+        assert_eq!(fans.iter().map(|fan| fan.rpm).collect::<Vec<_>>(), [0, 2400]);
     }
 
     fn close(actual: Option<f64>, expected: f64) -> bool {

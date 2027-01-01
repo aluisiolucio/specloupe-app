@@ -24,7 +24,7 @@ import { StoragePage } from "./pages/StoragePage";
 export default function App() {
   const [tab, setTab] = useState<TabId>("overview");
   const [exportOpen, setExportOpen] = useState(false);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ message: string; failed: boolean } | null>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const privilegedRequested = useRef(false);
 
@@ -83,8 +83,14 @@ export default function App() {
   }, [toast]);
 
   const notify = useCallback((message: string) => {
-    setToast(message);
+    setToast({ message, failed: false });
   }, []);
+
+  useEffect(() => {
+    if (system.error && system.info) {
+      setToast({ message: `${t.topbar.refreshFailed}: ${system.error}`, failed: true });
+    }
+  }, [system.error, system.info]);
 
   const info = system.info;
 
@@ -103,6 +109,8 @@ export default function App() {
             overview={info.overview}
             demo={system.demo}
             paused={live.paused}
+            refreshing={system.loading}
+            onRefresh={() => void system.reload()}
             onExport={() => setExportOpen(true)}
           />
         ) : (
@@ -123,9 +131,9 @@ export default function App() {
         )}
 
         <div className="content" ref={contentRef}>
-          {system.loading ? (
+          {!info && system.loading ? (
             <LoadingScreen />
-          ) : system.error || !info ? (
+          ) : !info ? (
             <ErrorScreen
               message={system.error ?? t.common.notAvailable}
               onRetry={() => void system.reload()}
@@ -174,8 +182,8 @@ export default function App() {
 
       {toast && (
         <div className="toast" role="status">
-          <Icon name="check" size={16} />
-          <span>{toast}</span>
+          <Icon name={toast.failed ? "alert" : "check"} size={16} />
+          <span>{toast.message}</span>
           <button type="button" onClick={() => setToast(null)} aria-label={t.common.close}>
             <Icon name="x" size={14} />
           </button>

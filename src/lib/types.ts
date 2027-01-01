@@ -140,7 +140,8 @@ export interface PcieLink {
 export interface DisplayOutput {
   connector: string;
   status: string;
-  currentMode: string | null;
+  /** First mode listed by the kernel; the active mode is not exposed in sysfs. */
+  preferredMode: string | null;
   modes: string[];
   monitorName: string | null;
   sizeCm: string | null;
@@ -304,6 +305,7 @@ export interface SmartInfo {
 
 export interface LiveSnapshot {
   timestampMs: number;
+  uptimeSeconds: number;
   cpu: CpuLive;
   memory: MemoryLive;
   gpus: GpuLive[];
@@ -316,6 +318,8 @@ export interface LiveSnapshot {
 export interface CpuLive {
   perCore: CoreLive[];
   packageTempC: number | null;
+  /** Sensor behind packageTempC, such as "coretemp · Package id 0". */
+  packageTempSource: string | null;
   packagePowerW: number | null;
   powerLocked: boolean;
   loadAverage: number[];
@@ -333,6 +337,8 @@ export interface MemoryLive {
   totalBytes: number;
   usedBytes: number;
   availableBytes: number;
+  freeBytes: number;
+  cachedBytes: number;
   swapTotalBytes: number;
   swapUsedBytes: number;
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { demoPrivilegedInfo, demoSystemInfo } from "./demo";
+import { demoLiveTick, demoPrivilegedInfo, demoSystemInfo } from "./demo";
 import { buildReport, type ReportFormat } from "./report";
 
 const LUKS_UUID = "0c8f1d52-3a5b-4f0e-9c1d-7be2a4d6f901";
@@ -75,4 +75,40 @@ it("lists every mount point and cache instance in Markdown", () => {
   expect(content).toContain("| /, /home |");
   expect(content).toContain("| L2 | Unified | 1.3 MiB | 6 | 7.5 MiB | 10 | 64 | 0-1 +5 |");
   expect(content).toContain("| L2 | Unified | 2.0 MiB | 1 | 2.0 MiB | 16 | 64 | 12-15 |");
+});
+
+it("omits network boot addresses from the kernel command line", () => {
+  const info = demoSystemInfo();
+  info.software.kernelCmdline =
+    "BOOT_IMAGE=/vmlinuz-5.15.0.91-generic root=/dev/nfs nfsroot=10.1.2.3:/srv/root,vers=4.2 " +
+    "ip=10.1.2.40::10.1.2.1:255.255.255.0:nova:eno1:none BOOTIF=01-aa-bb-cc-dd-ee-ff " +
+    "ifname=lan:aa:bb:cc:dd:ee:0f rd.route=[2001:db8::]/32:eno1 netroot=iscsi:@[2001:db8::7]::::iqn quiet";
+  const build = (includeSensitive: boolean) =>
+    buildReport({ info, privileged: null, live: null, format: "json", includeSensitive });
+
+  const redacted = JSON.parse(build(false)).system.software.kernelCmdline;
+  expect(redacted).toBe(
+    "BOOT_IMAGE=/vmlinuz-5.15.0.91-generic root=/dev/nfs nfsroot=[omitted]:/srv/root,vers=4.2 " +
+      "ip=[omitted] BOOTIF=[omitted] ifname=[omitted] rd.route=[omitted] " +
+      "netroot=iscsi:@[omitted]::::iqn quiet",
+  );
+  expect(build(true)).toContain("ip=10.1.2.40::10.1.2.1");
+});
+
+it("reports the current uptime and the primary fan", () => {
+  const live = demoLiveTick(Date.now(), 0);
+  live.uptimeSeconds = 3 * 86400 + 4 * 3600 + 5 * 60;
+  live.fans = [
+    { source: "asus", label: "cpu_fan", rpm: 13500 },
+    { source: "acpi_fan", label: "Fan 1", rpm: 2557 },
+  ];
+  const content = buildReport({
+    info: demoSystemInfo(),
+    privileged: null,
+    live,
+    format: "md",
+    includeSensitive: false,
+  });
+  expect(content).toContain("| Uptime | 3d 04h 05m |");
+  expect(content).toContain("| Fan speed | 2,557 RPM |");
 });

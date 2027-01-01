@@ -30,8 +30,7 @@ pub fn collect() -> Vec<StorageDisk> {
             continue;
         }
         let path = json_str(device, "path").unwrap_or_else(|| format!("/dev/{name}"));
-        let mut partitions = Vec::new();
-        collect_children(device, &mut partitions);
+        let partitions = volumes_of(device);
 
         disks.push(StorageDisk {
             name: name.clone(),
@@ -49,6 +48,17 @@ pub fn collect() -> Vec<StorageDisk> {
         });
     }
     disks
+}
+
+/// Every volume on a disk. A filesystem written straight to the device, without a
+/// partition table, is listed under the disk's own name.
+fn volumes_of(disk: &Value) -> Vec<PartitionInfo> {
+    let mut volumes = Vec::new();
+    if json_str(disk, "fstype").is_some() || !mountpoints_from(disk).is_empty() {
+        volumes.extend(partition_from(disk));
+    }
+    collect_children(disk, &mut volumes);
+    volumes
 }
 
 fn collect_children(device: &Value, partitions: &mut Vec<PartitionInfo>) {
@@ -204,6 +214,33 @@ mod tests {
         .expect("partition");
         assert_eq!(partition.mountpoint.as_deref(), Some("/specloupe-missing/data"));
         assert_eq!(partition.mountpoints.len(), 2);
+    }
+
+    #[test]
+    fn lists_a_filesystem_written_straight_to_the_disk() {
+        let names = |disk: Value| {
+            volumes_of(&disk)
+                .into_iter()
+                .map(|volume| volume.name)
+                .collect::<Vec<_>>()
+        };
+        let unpartitioned = json!({
+            "name": "vda", "type": "disk", "fstype": "ext4", "mountpoints": ["/"],
+        });
+        assert_eq!(volumes_of(&unpartitioned)[0].mountpoint.as_deref(), Some("/"));
+        assert_eq!(names(unpartitioned), ["vda"]);
+
+        let encrypted = json!({
+            "name": "sdb", "type": "disk", "fstype": "crypto_LUKS", "mountpoints": [null],
+            "children": [{ "name": "cryptdata", "fstype": "xfs", "mountpoints": [null] }],
+        });
+        assert_eq!(names(encrypted), ["sdb", "cryptdata"]);
+
+        let partitioned = json!({
+            "name": "sda", "type": "disk", "fstype": null, "mountpoints": [null],
+            "children": [{ "name": "sda1", "fstype": "vfat", "mountpoints": [null] }],
+        });
+        assert_eq!(names(partitioned), ["sda1"]);
     }
 
     #[test]

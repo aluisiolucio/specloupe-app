@@ -65,8 +65,7 @@ export function SensorsPage({ info, latest, history, paused }: SensorsPageProps)
           <div>
             <strong>Sampling paused</strong>
             <p>
-              Live counters stop while the window is unfocused. They resume immediately
-              when you return.
+              Live counters stop while the window is unfocused and resume when you return.
             </p>
           </div>
         </div>
@@ -100,7 +99,7 @@ export function SensorsPage({ info, latest, history, paused }: SensorsPageProps)
               min={20}
               max={100}
               tone={packageTemp !== null && packageTemp > 82 ? "danger" : "accent"}
-              footRight="coretemp · package id 0"
+              footRight={latest.cpu.packageTempSource ?? t.common.noData}
             />
             <MetricCard
               label={L.packagePower}
@@ -115,7 +114,7 @@ export function SensorsPage({ info, latest, history, paused }: SensorsPageProps)
               values={cpuPowerSeries(history)}
               tone="mint"
               locked={powerLocked}
-              footRight={powerLocked ? "RAPL is root-only" : "Intel RAPL"}
+              footRight={powerLocked ? "RAPL is root-only" : "RAPL"}
             />
             <MetricCard
               label={L.memoryUsed}
@@ -169,10 +168,10 @@ export function SensorsPage({ info, latest, history, paused }: SensorsPageProps)
                 <p className="muted-copy">{t.common.noData}</p>
               ) : (
                 <div className="sensor-list">
-                  {latest.temperatures.map((reading) => (
+                  {latest.temperatures.map((reading, index) => (
                     <div
                       className="sensor-row"
-                      key={`${reading.source}-${reading.label}`}
+                      key={`${reading.source}-${reading.label}-${index}`}
                     >
                       <div className="sensor-ident">
                         <span className="sensor-label">{reading.label}</span>
@@ -196,8 +195,8 @@ export function SensorsPage({ info, latest, history, paused }: SensorsPageProps)
                   <p className="muted-copy">{t.labels.noTachometer}</p>
                 ) : (
                   <div className="fan-list">
-                    {latest.fans.map((entry) => (
-                      <div className="fan-row" key={`${entry.source}-${entry.label}`}>
+                    {latest.fans.map((entry, index) => (
+                      <div className="fan-row" key={`${entry.source}-${entry.label}-${index}`}>
                         <div>
                           <span className="eyebrow">{entry.source}</span>
                           <strong>{entry.label}</strong>

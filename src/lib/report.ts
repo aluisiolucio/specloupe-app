@@ -15,6 +15,7 @@ import {
   yesNo,
   DASH,
 } from "./format";
+import { primaryFan } from "./live";
 import type { LiveSnapshot, PrivilegedInfo, SystemInfo } from "./types";
 import { t } from "../i18n/en";
 
@@ -42,6 +43,23 @@ function redactUuids(value: string, known: string[]): string {
     .replace(UUID_PATTERN, OMITTED);
 }
 
+// Kernel arguments whose whole value describes the network setup.
+const NETWORK_ARGUMENT_PATTERN =
+  /((?:^|[\s"])(?:ip|nfsaddrs|nameserver|ifname|bootif|rd\.route)=)[^\s"]+/gi;
+const MAC_PATTERN = /\b[0-9a-f]{2}(?:[:-][0-9a-f]{2}){5}\b/gi;
+// The leading delimiter keeps four-part kernel versions (vmlinuz-5.15.0.91) intact.
+const IPV4_PATTERN = /(^|[\s=:,[@/])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])/g;
+const IPV6_PATTERN = /\[[0-9a-f]*:[0-9a-f:.]*\]/gi;
+
+/** Masks addresses used for network boot, such as ip=, BOOTIF= and nfsroot=. */
+function redactAddresses(value: string): string {
+  return value
+    .replace(NETWORK_ARGUMENT_PATTERN, `$1${OMITTED}`)
+    .replace(MAC_PATTERN, OMITTED)
+    .replace(IPV6_PATTERN, OMITTED)
+    .replace(IPV4_PATTERN, `$1${OMITTED}`);
+}
+
 function sanitizeInfo(info: SystemInfo, includeSensitive: boolean): SystemInfo {
   const copy = structuredClone(info);
   if (includeSensitive) {
@@ -54,7 +72,8 @@ function sanitizeInfo(info: SystemInfo, includeSensitive: boolean): SystemInfo {
   const mask = (value: string | null) => (value === null ? null : redactUuids(value, uuids));
 
   copy.board.boardSerial = redact(copy.board.boardSerial, false);
-  copy.software.kernelCmdline = mask(copy.software.kernelCmdline);
+  const cmdline = mask(copy.software.kernelCmdline);
+  copy.software.kernelCmdline = cmdline === null ? null : redactAddresses(cmdline);
   for (const disk of copy.storage) {
     disk.serial = redact(disk.serial, false);
     for (const partition of disk.partitions) {
@@ -155,7 +174,7 @@ function buildMarkdown(
       ["Operating system", info.overview.osName],
       ["Kernel", info.overview.kernel],
       ["Architecture", info.overview.architecture],
-      ["Uptime", uptime(info.overview.uptimeSeconds)],
+      ["Uptime", uptime(live?.uptimeSeconds ?? info.overview.uptimeSeconds)],
       ["Booted", unixDate(info.overview.bootTimeUnix)],
       ["BIOS", [info.board.biosVendor, info.board.biosVersion].filter(Boolean).join(" ")],
       ["BIOS date", info.board.biosDate],
@@ -313,11 +332,11 @@ function buildMarkdown(
         heading(4, "Displays"),
         "",
         [
-          "| Connector | Status | Mode | Monitor |",
+          "| Connector | Status | Preferred mode | Monitor |",
           "| --- | --- | --- | --- |",
           ...gpu.displays.map(
             (display) =>
-              `| ${escapeCell(display.connector)} | ${escapeCell(display.status)} | ${escapeCell(display.currentMode ?? DASH)} | ${escapeCell(display.monitorName ?? DASH)} |`,
+              `| ${escapeCell(display.connector)} | ${escapeCell(display.status)} | ${escapeCell(display.preferredMode ?? DASH)} | ${escapeCell(display.monitorName ?? DASH)} |`,
           ),
         ].join("\n"),
         "",
@@ -466,6 +485,7 @@ function buildMarkdown(
       live.cpu.perCore.length > 0
         ? average(live.cpu.perCore.map((core) => core.usagePercent))
         : null;
+    const fan = primaryFan(live);
     sections.push(
       heading(2, "Latest live sample"),
       "",
@@ -482,7 +502,7 @@ function buildMarkdown(
         ["Swap used", bytes(live.memory.swapUsedBytes)],
         ["Load average", live.cpu.loadAverage.map((value) => value.toFixed(2)).join(" · ")],
         ["Processes", live.processCount === null ? null : integer(live.processCount)],
-        ["Fan speed", live.fans[0] ? `${integer(live.fans[0].rpm)} RPM` : null],
+        ["Fan speed", fan ? `${integer(fan.rpm)} RPM` : null],
         ["Battery", live.battery ? pct(live.battery.capacityPercent, 0) : null],
       ]),
       "",
