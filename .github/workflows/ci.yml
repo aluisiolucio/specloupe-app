@@ -1,0 +1,117 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  # release.yml runs the same jobs before drafting a release.
+  workflow_call:
+
+permissions:
+  contents: read
+
+# Naming bash turns on pipefail, which the default shell does not.
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            src-tauri/target
+          key: cargo-test-${{ runner.os }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+
+      - name: Install system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev librsvg2-dev
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      # Also type-checks. The Rust build embeds dist/, so this comes first.
+      - name: Build frontend
+        run: npm run build
+
+      - name: Frontend tests
+        run: npm test
+
+      - name: Rust tests
+        run: cargo test --locked --lib --manifest-path src-tauri/Cargo.toml
+
+  packages:
+    name: Packages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    # Programs need at least the glibc they were built with, and the AppImage also bundles
+    # the system's WebKitGTK. An older distribution keeps the packages widely installable.
+    container: debian:12
+    env:
+      CARGO_HOME: /opt/cargo
+      RUSTUP_HOME: /opt/rustup
+      # Containers have no FUSE, which the AppImage tools use by default.
+      APPIMAGE_EXTRACT_AND_RUN: 1
+    steps:
+      - name: Install build tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential ca-certificates curl file git xdg-utils \
+            libwebkit2gtk-4.1-dev librsvg2-dev
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
+            sh -s -- -y --profile minimal --no-modify-path
+          echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build packages
+        run: npm run tauri build -- -- --locked
+
+      - name: Collect packages
+        run: |
+          mkdir packages
+          cp src-tauri/target/release/bundle/*/SpecLoupe*.deb \
+            src-tauri/target/release/bundle/*/SpecLoupe*.rpm \
+            src-tauri/target/release/bundle/*/SpecLoupe*.AppImage packages/
+          cd packages
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Check glibc requirement
+        run: scripts/check-glibc.sh 2.36 packages
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packages
+          path: packages/
+          if-no-files-found: error
+          retention-days: 14
