@@ -32,7 +32,7 @@ pub fn collect() -> Vec<GpuInfo> {
         .collect::<Vec<_>>();
 
     let opengl = collect_opengl();
-    let vulkan = collect_vulkan();
+    let vulkan_devices = collect_vulkan();
     let mut result = Vec::new();
 
     for device in &gpu_devices {
@@ -133,9 +133,11 @@ pub fn collect() -> Vec<GpuInfo> {
         if gpu.opengl.is_none() && !api_vendor.is_empty() {
             gpu.opengl = opengl.clone();
         }
-        if gpu.vulkan.is_none() && !api_vendor.is_empty() {
-            gpu.vulkan = vulkan.clone();
-        }
+        gpu.vulkan = vulkan_for(
+            &vulkan_devices,
+            gpu.vendor_id.as_deref(),
+            gpu.device_id.as_deref(),
+        );
 
         result.push(gpu);
     }
@@ -399,30 +401,73 @@ fn collect_opengl() -> Option<GraphicsApiInfo> {
     })
 }
 
-fn collect_vulkan() -> Option<GraphicsApiInfo> {
+#[derive(Debug, Default, Clone)]
+struct VulkanDevice {
+    vendor_id: Option<u32>,
+    device_id: Option<u32>,
+    name: Option<String>,
+    driver_name: Option<String>,
+    api_version: Option<String>,
+}
+
+fn collect_vulkan() -> Vec<VulkanDevice> {
     if !command_exists("vulkaninfo") {
-        return None;
+        return Vec::new();
     }
-    let output = run_command("vulkaninfo", &["--summary"])?;
-    let mut device_name = None;
-    let mut driver_name = None;
-    let mut api_version = None;
-    for line in output.lines() {
-        let line = line.trim();
-        if let Some(value) = line.strip_prefix("deviceName") {
-            device_name = Some(value.trim_start_matches([' ', '=', ':']).to_string());
-        } else if let Some(value) = line.strip_prefix("driverName") {
-            driver_name = Some(value.trim_start_matches([' ', '=', ':']).to_string());
-        } else if let Some(value) = line.strip_prefix("apiVersion") {
-            api_version = Some(value.trim_start_matches([' ', '=', ':']).to_string());
+    run_command("vulkaninfo", &["--summary"])
+        .map(|output| parse_vulkan_devices(&output))
+        .unwrap_or_default()
+}
+
+/// Splits the summary into its "GPUn:" blocks. Besides the real GPUs it usually lists
+/// llvmpipe, Mesa's CPU renderer.
+fn parse_vulkan_devices(output: &str) -> Vec<VulkanDevice> {
+    let mut devices: Vec<VulkanDevice> = Vec::new();
+    for line in output.lines().map(str::trim) {
+        if line
+            .strip_prefix("GPU")
+            .and_then(|rest| rest.strip_suffix(':'))
+            .is_some_and(|index| index.parse::<u32>().is_ok())
+        {
+            devices.push(VulkanDevice::default());
+            continue;
+        }
+        let (Some(device), Some((key, value))) = (devices.last_mut(), line.split_once('=')) else {
+            continue;
+        };
+        let value = value.trim();
+        match key.trim() {
+            "vendorID" => device.vendor_id = parse_hex_id(value),
+            "deviceID" => device.device_id = parse_hex_id(value),
+            "deviceName" => device.name = Some(value.to_string()),
+            "driverName" => device.driver_name = Some(value.to_string()),
+            "apiVersion" => device.api_version = Some(value.to_string()),
+            _ => {}
         }
     }
+    devices
+}
+
+fn parse_hex_id(value: &str) -> Option<u32> {
+    u32::from_str_radix(value.trim_start_matches("0x"), 16).ok()
+}
+
+fn vulkan_for(
+    devices: &[VulkanDevice],
+    vendor_id: Option<&str>,
+    device_id: Option<&str>,
+) -> Option<GraphicsApiInfo> {
+    let vendor_id = parse_hex_id(vendor_id?)?;
+    let device_id = parse_hex_id(device_id?)?;
+    let device = devices.iter().find(|device| {
+        device.vendor_id == Some(vendor_id) && device.device_id == Some(device_id)
+    })?;
     Some(GraphicsApiInfo {
         name: "Vulkan".to_string(),
         vendor: None,
-        renderer: device_name,
-        version: driver_name,
-        api_version,
+        renderer: device.name.clone(),
+        version: device.driver_name.clone(),
+        api_version: device.api_version.clone(),
         memory_bytes: None,
         unified_memory: None,
     })
@@ -483,5 +528,57 @@ mod tests {
             device.as_deref(),
             Some("Navi 23 [Radeon RX 6600/6600 XT/6600M]")
         );
+    }
+
+    const VULKAN_SUMMARY: &str = "\
+Instance Extensions: count = 24
+Devices:
+========
+GPU0:
+\tapiVersion         = 1.4.363
+\tdriverVersion      = 26.3.2
+\tvendorID           = 0x8086
+\tdeviceID           = 0xa7a8
+\tdeviceType         = PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU
+\tdeviceName         = Intel(R) Graphics (RPL-P)
+\tdriverName         = Intel open-source Mesa driver
+GPU1:
+\tapiVersion         = 1.4.312
+\tvendorID           = 0x10de
+\tdeviceID           = 0x28e0
+\tdeviceType         = PHYSICAL_DEVICE_TYPE_DISCRETE_GPU
+\tdeviceName         = NVIDIA GeForce RTX 4060 Laptop GPU
+\tdriverName         = NVIDIA
+GPU2:
+\tapiVersion         = 1.4.363
+\tvendorID           = 0x10005
+\tdeviceID           = 0x0000
+\tdeviceType         = PHYSICAL_DEVICE_TYPE_CPU
+\tdeviceName         = llvmpipe (LLVM 23.1.6, 256 bits)
+\tdriverName         = llvmpipe
+";
+
+    #[test]
+    fn matches_each_gpu_to_its_own_vulkan_device() {
+        let devices = parse_vulkan_devices(VULKAN_SUMMARY);
+        assert_eq!(devices.len(), 3);
+
+        let intel = vulkan_for(&devices, Some("8086"), Some("a7a8")).expect("intel");
+        assert_eq!(intel.renderer.as_deref(), Some("Intel(R) Graphics (RPL-P)"));
+        assert_eq!(intel.version.as_deref(), Some("Intel open-source Mesa driver"));
+        assert_eq!(intel.api_version.as_deref(), Some("1.4.363"));
+
+        let nvidia = vulkan_for(&devices, Some("10de"), Some("28e0")).expect("nvidia");
+        assert_eq!(
+            nvidia.renderer.as_deref(),
+            Some("NVIDIA GeForce RTX 4060 Laptop GPU")
+        );
+    }
+
+    #[test]
+    fn does_not_attribute_software_vulkan_to_a_gpu() {
+        let devices = parse_vulkan_devices(VULKAN_SUMMARY);
+        assert!(vulkan_for(&devices, Some("1002"), Some("73ff")).is_none());
+        assert!(vulkan_for(&devices, None, None).is_none());
     }
 }

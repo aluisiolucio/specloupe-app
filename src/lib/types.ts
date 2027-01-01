@@ -56,9 +56,13 @@ export interface CpuInfo {
 export interface CacheInfo {
   level: number;
   kind: string;
+  /** Size of one instance. */
   sizeBytes: number;
+  /** Physical caches with this geometry. */
+  instances: number;
   ways: number | null;
   lineSize: number | null;
+  /** CPUs sharing the first instance. */
   sharedBy: string | null;
 }
 
@@ -173,7 +177,9 @@ export interface PartitionInfo {
   fstype: string | null;
   label: string | null;
   uuid: string | null;
+  /** Primary mount point: "/" when present, otherwise the first one reported. */
   mountpoint: string | null;
+  mountpoints: string[];
   fsTotalBytes: number | null;
   fsUsedBytes: number | null;
   fsAvailableBytes: number | null;

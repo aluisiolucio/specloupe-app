@@ -1,6 +1,7 @@
 import {
   average,
   bytes,
+  cacheSharing,
   ghz,
   integer,
   list,
@@ -28,17 +29,39 @@ function redact(value: string | null, includeSensitive: boolean): string | null 
   return value ? OMITTED : null;
 }
 
+const UUID_PATTERN = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+// Values of root=UUID=, PARTUUID=, rd.luks.uuid=, /dev/disk/by-uuid/ and the like, which
+// also covers the short FAT and MBR identifiers.
+const UUID_ARGUMENT_PATTERN = /(uuid=|by-(?:part)?uuid\/)[^\s"]+/gi;
+
+/** Masks UUIDs embedded in free text: kernel arguments, LUKS mapper names, mount paths. */
+function redactUuids(value: string, known: string[]): string {
+  return known
+    .reduce((current, uuid) => current.split(uuid).join(OMITTED), value)
+    .replace(UUID_ARGUMENT_PATTERN, `$1${OMITTED}`)
+    .replace(UUID_PATTERN, OMITTED);
+}
+
 function sanitizeInfo(info: SystemInfo, includeSensitive: boolean): SystemInfo {
   const copy = structuredClone(info);
   if (includeSensitive) {
     return copy;
   }
 
+  const uuids = copy.storage
+    .flatMap((disk) => disk.partitions.map((partition) => partition.uuid))
+    .filter((uuid): uuid is string => Boolean(uuid));
+  const mask = (value: string | null) => (value === null ? null : redactUuids(value, uuids));
+
   copy.board.boardSerial = redact(copy.board.boardSerial, false);
+  copy.software.kernelCmdline = mask(copy.software.kernelCmdline);
   for (const disk of copy.storage) {
     disk.serial = redact(disk.serial, false);
     for (const partition of disk.partitions) {
       partition.uuid = redact(partition.uuid, false);
+      partition.name = redactUuids(partition.name, uuids);
+      partition.mountpoint = mask(partition.mountpoint);
+      partition.mountpoints = partition.mountpoints.map((path) => redactUuids(path, uuids));
     }
   }
   for (const net of copy.network) {
@@ -168,11 +191,11 @@ function buildMarkdown(
     heading(3, "Cache hierarchy"),
     "",
     [
-      "| Level | Type | Size | Ways | Line | Shared by |",
-      "| --- | --- | --- | --- | --- | --- |",
+      "| Level | Type | Size | Instances | Total | Ways | Line | Shared by |",
+      "| --- | --- | --- | --- | --- | --- | --- | --- |",
       ...cpu.caches.map(
         (cache) =>
-          `| L${cache.level} | ${escapeCell(cache.kind)} | ${bytes(cache.sizeBytes)} | ${cache.ways ?? DASH} | ${cache.lineSize ?? DASH} | ${cache.sharedBy ?? DASH} |`,
+          `| L${cache.level} | ${escapeCell(cache.kind)} | ${bytes(cache.sizeBytes)} | ${cache.instances} | ${bytes(cache.sizeBytes * cache.instances)} | ${cache.ways ?? DASH} | ${cache.lineSize ?? DASH} | ${cacheSharing(cache)} |`,
       ),
     ].join("\n"),
     "",
@@ -350,7 +373,7 @@ function buildMarkdown(
           "| --- | --- | --- | --- | --- | --- | --- |",
           ...disk.partitions.map(
             (partition) =>
-              `| ${escapeCell(partition.name)} | ${escapeCell(partition.fstype ?? DASH)} | ${escapeCell(partition.label ?? DASH)} | ${escapeCell(partition.mountpoint ?? DASH)} | ${bytes(partition.sizeBytes)} | ${partition.fsUsePercent === null ? DASH : pct(partition.fsUsePercent, 1)} | ${escapeCell(partition.uuid ?? DASH)} |`,
+              `| ${escapeCell(partition.name)} | ${escapeCell(partition.fstype ?? DASH)} | ${escapeCell(partition.label ?? DASH)} | ${escapeCell(list(partition.mountpoints))} | ${bytes(partition.sizeBytes)} | ${partition.fsUsePercent === null ? DASH : pct(partition.fsUsePercent, 1)} | ${escapeCell(partition.uuid ?? DASH)} |`,
           ),
         ].join("\n"),
         "",

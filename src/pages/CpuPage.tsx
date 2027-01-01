@@ -6,7 +6,7 @@ import { PageIntro } from "../components/PageIntro";
 import { SpecList, SpecRow } from "../components/SpecList";
 import { Tag } from "../components/Tag";
 import { t, L } from "../i18n/en";
-import { average, bytes, ghz, pct, text } from "../lib/format";
+import { average, bytes, cacheLevelTotal, cacheSharing, DASH, ghz, pct, text } from "../lib/format";
 import type { LiveSnapshot, SystemInfo } from "../lib/types";
 
 interface CpuPageProps {
@@ -98,7 +98,7 @@ export function CpuPage({ info, latest }: CpuPageProps) {
   const collapsedFlags = notableFlags.length > 0 ? notableFlags : cpu.flags.slice(0, 32);
   const visibleFlags = showAllFlags ? cpu.flags : collapsedFlags;
   const hasHiddenFlags = visibleFlags.length < cpu.flags.length;
-  const l3 = cpu.caches.find((cache) => cache.level === 3);
+  const l3 = cacheLevelTotal(cpu.caches, 3);
 
   return (
     <div className="page">
@@ -132,7 +132,7 @@ export function CpuPage({ info, latest }: CpuPageProps) {
             />
             <SpecRow
               label={L.cache}
-              value={l3 ? `L3 · ${bytes(l3.sizeBytes)}` : "—"}
+              value={l3 === DASH ? DASH : `L3 · ${l3}`}
             />
           </SpecList>
         </Card>
@@ -183,6 +183,8 @@ export function CpuPage({ info, latest }: CpuPageProps) {
               <th>{L.cacheLevel}</th>
               <th>{L.cacheType}</th>
               <th>{L.cacheSize}</th>
+              <th>{L.cacheInstances}</th>
+              <th>{L.cacheTotal}</th>
               <th>{L.ways}</th>
               <th>{L.lineSize}</th>
               <th>{L.sharedBy}</th>
@@ -191,17 +193,19 @@ export function CpuPage({ info, latest }: CpuPageProps) {
           <tbody>
             {cpu.caches.length === 0 ? (
               <tr>
-                <td colSpan={6} className="cell-empty">{t.common.noData}</td>
+                <td colSpan={8} className="cell-empty">{t.common.noData}</td>
               </tr>
             ) : (
               cpu.caches.map((cache) => (
-                <tr key={`${cache.level}-${cache.kind}-${cache.sizeBytes}`}>
+                <tr key={`${cache.level}-${cache.kind}-${cache.sharedBy}`}>
                   <td className="mono cell-accent">L{cache.level}</td>
                   <td>{cache.kind}</td>
                   <td className="mono">{bytes(cache.sizeBytes)}</td>
+                  <td className="mono">{cache.instances}</td>
+                  <td className="mono">{bytes(cache.sizeBytes * cache.instances)}</td>
                   <td className="mono">{cache.ways ?? "—"}</td>
                   <td className="mono">{cache.lineSize ? `${cache.lineSize} B` : "—"}</td>
-                  <td className="mono">{cache.sharedBy ?? "—"}</td>
+                  <td className="mono">{cacheSharing(cache)}</td>
                 </tr>
               ))
             )}

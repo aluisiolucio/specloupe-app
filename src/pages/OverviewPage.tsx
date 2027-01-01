@@ -1,5 +1,5 @@
 import { t, L } from "../i18n/en";
-import { bytes, ghz, pct, rpm, temp, text, uptime } from "../lib/format";
+import { bytes, cacheLevelTotal, DASH, ghz, pct, rpm, temp, text, uptime } from "../lib/format";
 import {
   cpuFrequency,
   cpuLoad,
@@ -11,7 +11,7 @@ import {
   primaryFan,
 } from "../lib/live";
 import { average as mean } from "../lib/format";
-import type { LiveSnapshot, SystemInfo } from "../lib/types";
+import type { LiveSnapshot, PartitionInfo, SystemInfo } from "../lib/types";
 import { Card } from "../components/Card";
 import { Gauge } from "../components/Gauge";
 import { Icon } from "../components/Icon";
@@ -52,13 +52,14 @@ export function OverviewPage({ info, latest, history, paused }: OverviewPageProp
     : 0);
   const fan = primaryFan(latest);
   const gpu = info.gpus[0] ? gpuLive(latest, info.gpus[0].pciAddress) : null;
-  const root =
-    info.storage
-      .flatMap((disk) => disk.partitions)
-      .find((partition) => partition.mountpoint === "/") ??
-    info.storage.flatMap((disk) => disk.partitions)[0];
+  const isRoot = (partition: PartitionInfo) => partition.mountpoints.includes("/");
+  // Without a root partition the card shows the first disk and leaves usage blank,
+  // rather than presenting an unrelated partition as the primary filesystem.
+  const primaryDisk =
+    info.storage.find((disk) => disk.partitions.some(isRoot)) ?? info.storage[0];
+  const root = primaryDisk?.partitions.find(isRoot);
   const physicalNetwork = info.network.filter((net) => !net.isVirtual);
-  const cache = info.cpu.caches.find((entry) => entry.level === 3);
+  const l3 = cacheLevelTotal(info.cpu.caches, 3);
   const liveCores = latest?.cpu.perCore ?? [];
   const coreBars =
     info.cpu.topology.length > 0
@@ -218,7 +219,7 @@ export function OverviewPage({ info, latest, history, paused }: OverviewPageProp
             <SpecRow label={L.governor} value={text(info.cpu.governor)} />
             <SpecRow
               label={L.cache}
-              value={cache ? `L3 · ${bytes(cache.sizeBytes)}` : "—"}
+              value={l3 === DASH ? DASH : `L3 · ${l3}`}
             />
             <SpecRow
               label={L.virtualization}
@@ -269,7 +270,7 @@ export function OverviewPage({ info, latest, history, paused }: OverviewPageProp
         <Card index="04" title="Primary storage">
           <div className="usage-head">
             <span className="usage-value">{bytes(root?.fsUsedBytes)}</span>
-            <span className="usage-sub">of {bytes(root?.fsTotalBytes ?? info.storage[0]?.sizeBytes)}</span>
+            <span className="usage-sub">of {bytes(root?.fsTotalBytes ?? primaryDisk?.sizeBytes)}</span>
           </div>
           <Meter
             value={root?.fsUsePercent ?? 0}
@@ -277,10 +278,10 @@ export function OverviewPage({ info, latest, history, paused }: OverviewPageProp
             label="Root filesystem usage"
           />
           <SpecList className="spec-list-compact">
-            <SpecRow label={L.model} value={text(info.storage[0]?.model ?? info.storage[0]?.name)} mono={false} />
+            <SpecRow label={L.model} value={text(primaryDisk?.model ?? primaryDisk?.name)} mono={false} />
             <SpecRow label={L.filesystem} value={text(root?.fstype)} />
             <SpecRow label={L.mountpoint} value={text(root?.mountpoint)} />
-            <SpecRow label={L.temperature} value={temp(info.storage[0]?.temperatureC)} />
+            <SpecRow label={L.temperature} value={temp(primaryDisk?.temperatureC)} />
           </SpecList>
         </Card>
 

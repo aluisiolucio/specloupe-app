@@ -68,9 +68,13 @@ pub struct CpuInfo {
 pub struct CacheInfo {
     pub level: u32,
     pub kind: String,
+    /// Size of one instance.
     pub size_bytes: u64,
+    /// Physical caches with this geometry.
+    pub instances: u32,
     pub ways: Option<u32>,
     pub line_size: Option<u32>,
+    /// CPUs sharing the first instance.
     pub shared_by: Option<String>,
 }
 
@@ -205,7 +209,10 @@ pub struct PartitionInfo {
     pub fstype: Option<String>,
     pub label: Option<String>,
     pub uuid: Option<String>,
+    /// Primary mount point: `/` when present, otherwise the first one reported.
     pub mountpoint: Option<String>,
+    /// Every mount point; btrfs subvolumes and bind mounts share one partition.
+    pub mountpoints: Vec<String>,
     pub fs_total_bytes: Option<u64>,
     pub fs_used_bytes: Option<u64>,
     pub fs_available_bytes: Option<u64>,

@@ -7,7 +7,7 @@ import { SpecList, SpecRow } from "../components/SpecList";
 import { Tag } from "../components/Tag";
 import type { PrivilegedState } from "../hooks/usePrivileged";
 import { t, L } from "../i18n/en";
-import { bytes, integer, pct, temp, text } from "../lib/format";
+import { bytes, integer, list, pct, temp, text } from "../lib/format";
 import type { SmartInfo, SystemInfo } from "../lib/types";
 
 interface StoragePageProps {
@@ -176,7 +176,7 @@ export function StoragePage({ info, privileged }: StoragePageProps) {
                       <td className="mono">{partition.name}</td>
                       <td>{text(partition.fstype)}</td>
                       <td>{text(partition.label)}</td>
-                      <td className="mono">{text(partition.mountpoint)}</td>
+                      <td className="mono">{list(partition.mountpoints)}</td>
                       <td className="mono">{bytes(partition.sizeBytes)}</td>
                       <td>
                         {partition.fsUsePercent === null ? (

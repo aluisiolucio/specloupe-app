@@ -52,10 +52,11 @@ Legend:
 | `energyPreference` | Clocks card, MD | Enthusiast detail |
 | `virtualizations` | Identification + header tags, MD | Useful |
 | `flags` | Instruction set card | Up to 24 notable flags; full list behind “Show all” |
-| `caches.level/kind/size` | Cache table, MD | Useful |
+| `caches.level/kind/size` | Cache table, MD | Useful; `size` is per instance, one row per distinct geometry |
+| `caches.instances` | Cache table (count and total), MD | Separates P-core and E-core caches on hybrid CPUs |
 | `caches.ways` | Cache table, MD | Enthusiast detail |
 | `caches.lineSize` | Cache table, MD | Enthusiast detail |
-| `caches.sharedBy` | Cache table, MD | Enthusiast detail |
+| `caches.sharedBy` | Cache table, MD | CPUs of the first instance, then “+N” for the others |
 | `topology.coreId/packageId/threads` | Core topology tiles, Overview bars | Useful; package ID itself is not shown |
 | `topology.maxMhz/currentMhz` | Core tiles (“max” + live clock) | Useful |
 | `vulnerabilities.name/status/level` | Vulnerabilities card, MD | Security-relevant |
@@ -200,7 +201,8 @@ need (`Address`, `Runtime Size`, `ROM Size`, `Asset Tag`, `SKU Number`, etc.).
 | `fstype` | Partition table, MD | Useful |
 | `label` | Partition table, MD | Useful |
 | `uuid` | MD only (redacted by default) | Not shown in the UI |
-| `mountpoint` | Partition table, MD | Useful |
+| `mountpoint` | JSON export | Primary mount; `/` wins over other mounts of the same partition |
+| `mountpoints` | Partition table, Overview storage card (root), MD | Every mount, such as btrfs subvolumes |
 | `fsTotalBytes` | Overview storage card (root), MD indirectly | Used only for root summary |
 | `fsUsedBytes` | Overview storage card (root), MD indirectly | Used only for root summary |
 | `fsAvailableBytes` | **Hidden** | Collected and exported, never displayed |
@@ -282,7 +284,7 @@ need (`Address`, `Runtime Size`, `ROM Size`, `Asset Tag`, `SKU Number`, etc.).
 | --- | --- | --- |
 | `timestampMs` | Sensors header + kernel context, MD | Useful |
 | `cpu.perCore.id/usagePercent/freqMhz` | Overview, Sensors, per-core grid | Useful |
-| `cpu.perCore.tempC` | **Always null currently** | Placeholder; never populated |
+| `cpu.perCore.tempC` | Sensors per-core grid | From `coretemp`; null on CPUs without per-core sensors, such as AMD |
 | `cpu.packageTempC` | Overview, Sensors, MD | Useful |
 | `cpu.packagePowerW` | Sensors (RAPL), MD | Useful |
 | `cpu.powerLocked` | Sensors lock state, MD | Useful |
@@ -296,8 +298,8 @@ need (`Address`, `Runtime Size`, `ROM Size`, `Asset Tag`, `SKU Number`, etc.).
 | `battery.capacityPercent` | Sensors metric + battery card, MD | Useful |
 | `battery.status` | Battery tag, MD | Useful |
 | `battery.voltageV` | Battery card | Useful |
-| `battery.powerW` | Battery card | Useful |
-| `battery.energyNowWh` | Battery card | Useful |
+| `battery.powerW` | Battery card | From `power_now`, or current × voltage |
+| `battery.energyNowWh` | Battery card | From `energy_now`, or charge × design voltage |
 | `processCount` | Sensors kernel context, MD | Useful |
 
 ## 10. Capabilities / internal flags

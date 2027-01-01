@@ -199,6 +199,8 @@ export const t = {
     ways: "Ways",
     lineSize: "Line size",
     sharedBy: "Shared by",
+    cacheInstances: "Instances",
+    cacheTotal: "Total",
     coreTopology: "Core topology",
     threadSiblings: "Threads",
     load: "Load",

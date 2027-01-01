@@ -11,9 +11,13 @@ use crate::util::{
     command_exists, now_millis, read_i64, read_trim, read_u64, run_command, sorted_dir_names,
 };
 
+/// Physical core address as the kernel reports it: (package id, core id).
+type CoreKey = (u32, u32);
+
 #[derive(Default)]
 pub struct LiveSampler {
     previous_cpu: Option<Vec<CpuTimes>>,
+    core_keys: HashMap<u32, Option<CoreKey>>,
     previous_rapl: Option<(u64, Instant, u64)>,
 }
 
@@ -32,7 +36,7 @@ impl LiveSampler {
     pub fn sample(&mut self) -> LiveSnapshot {
         let cpu_times = read_cpu_times();
         let frequencies = read_core_frequencies();
-        let temperatures = read_temperatures();
+        let (temperatures, core_temperatures) = read_temperatures(Path::new("/sys/class/hwmon"));
         let package_temp = temperatures
             .iter()
             .find(|reading| {
@@ -66,18 +70,22 @@ impl LiveSampler {
                     }
                 })
                 .unwrap_or(0.0);
+            let core_key = *self
+                .core_keys
+                .entry(current.id)
+                .or_insert_with(|| read_core_key(Path::new("/sys/devices/system/cpu"), current.id));
             per_core.push(CoreLive {
                 id: current.id,
                 usage_percent: usage,
                 freq_mhz: frequencies.get(&current.id).copied(),
-                temp_c: None,
+                temp_c: core_key.and_then(|key| core_temperatures.get(&key).copied()),
             });
         }
         self.previous_cpu = Some(cpu_times);
 
         let (package_power_w, power_locked) = self.read_rapl_power();
         let memory = read_memory();
-        let battery = read_battery();
+        let battery = read_battery(Path::new("/sys/class/power_supply"));
         let fans = read_fans();
         let gpus = read_gpus();
         let load_average = read_load_average();
@@ -134,12 +142,20 @@ impl LiveSampler {
 }
 
 fn read_cpu_times() -> Vec<CpuTimes> {
-    let Ok(text) = fs::read_to_string("/proc/stat") else {
-        return Vec::new();
-    };
+    fs::read_to_string("/proc/stat")
+        .map(|text| parse_cpu_times(&text))
+        .unwrap_or_default()
+}
+
+fn parse_cpu_times(text: &str) -> Vec<CpuTimes> {
     let mut values = Vec::new();
     for line in text.lines() {
-        let Some(rest) = line.strip_prefix("cpu") else {
+        // The aggregate "cpu  <user> ..." line has no id. Splitting it on whitespace
+        // would turn its first counter into a phantom processor.
+        let Some(rest) = line
+            .strip_prefix("cpu")
+            .filter(|rest| rest.starts_with(|ch: char| ch.is_ascii_digit()))
+        else {
             continue;
         };
         let mut parts = rest.split_whitespace();
@@ -180,10 +196,20 @@ fn read_core_frequencies() -> HashMap<u32, f64> {
     values
 }
 
-fn read_temperatures() -> Vec<TempReading> {
+fn read_core_key(cpu_root: &Path, id: u32) -> Option<CoreKey> {
+    let topology = cpu_root.join(format!("cpu{id}/topology"));
+    let package = read_u64(topology.join("physical_package_id"))?;
+    let core = read_u64(topology.join("core_id"))?;
+    Some((package as u32, core as u32))
+}
+
+/// Reads every hwmon temperature, plus the coretemp values keyed by physical core.
+fn read_temperatures(hwmon_root: &Path) -> (Vec<TempReading>, HashMap<CoreKey, f64>) {
     let mut readings = Vec::new();
-    for hwmon in sorted_dir_names("/sys/class/hwmon") {
-        let base = format!("/sys/class/hwmon/{hwmon}");
+    let mut core_temperatures = HashMap::new();
+    for hwmon in sorted_dir_names(hwmon_root) {
+        let base = hwmon_root.join(&hwmon).to_string_lossy().into_owned();
+        let first_reading = readings.len();
         let source = read_trim(format!("{base}/name")).unwrap_or_else(|| hwmon.clone());
         for entry in sorted_dir_names(&base) {
             let Some(index) = entry
@@ -206,13 +232,32 @@ fn read_temperatures() -> Vec<TempReading> {
                 value_c: raw as f64 / 1000.0,
             });
         }
+        if source == "coretemp" {
+            core_temperatures.extend(core_temperatures_from(&readings[first_reading..]));
+        }
     }
     readings.sort_by(|left, right| {
         left.source
             .cmp(&right.source)
             .then_with(|| left.label.cmp(&right.label))
     });
+    (readings, core_temperatures)
+}
+
+/// Maps one coretemp instance (one CPU package) to its "Core N" readings, where N is
+/// the kernel core id.
+fn core_temperatures_from(readings: &[TempReading]) -> Vec<(CoreKey, f64)> {
+    let package = readings
+        .iter()
+        .find_map(|reading| reading.label.strip_prefix("Package id ")?.parse::<u32>().ok())
+        .unwrap_or(0);
     readings
+        .iter()
+        .filter_map(|reading| {
+            let core = reading.label.strip_prefix("Core ")?.parse::<u32>().ok()?;
+            Some(((package, core), reading.value_c))
+        })
+        .collect()
 }
 
 fn read_fans() -> Vec<FanReading> {
@@ -311,23 +356,34 @@ fn count_processes() -> Option<u64> {
     })
 }
 
-fn read_battery() -> Option<BatteryLive> {
-    for name in sorted_dir_names("/sys/class/power_supply") {
+fn read_battery(power_supply_root: &Path) -> Option<BatteryLive> {
+    for name in sorted_dir_names(power_supply_root) {
         if !name.starts_with("BAT") {
             continue;
         }
-        let base = format!("/sys/class/power_supply/{name}");
-        let capacity = read_f64_opt(format!("{base}/capacity"));
+        let base = power_supply_root.join(&name);
+        // sysfs reports micro-units: µV, µA, µW, µAh and µWh.
+        let micro = |file: &str| read_f64_opt(base.join(file)).map(|value| value / 1_000_000.0);
+        let capacity = read_f64_opt(base.join("capacity"));
         if capacity.is_none() {
             continue;
         }
+        let voltage_v = micro("voltage_now");
+        // Batteries expose either power/energy or current/charge, depending on firmware.
+        // Some drivers report a negative current while discharging.
+        let power_w = micro("power_now")
+            .or_else(|| Some(micro("current_now")?.abs() * voltage_v?));
+        // Charge converts to energy at the design voltage, as UPower does; the present
+        // voltage moves with load and would skew the value.
+        let energy_now_wh = micro("energy_now")
+            .or_else(|| Some(micro("charge_now")? * micro("voltage_min_design").or(voltage_v)?));
         return Some(BatteryLive {
             name,
             capacity_percent: capacity,
-            status: read_trim(format!("{base}/status")),
-            voltage_v: read_f64_opt(format!("{base}/voltage_now")).map(|value| value / 1_000_000.0),
-            power_w: read_f64_opt(format!("{base}/power_now")).map(|value| value / 1_000_000.0),
-            energy_now_wh: read_f64_opt(format!("{base}/energy_now")).map(|value| value / 1_000_000.0),
+            status: read_trim(base.join("status")),
+            voltage_v,
+            power_w,
+            energy_now_wh,
         });
     }
     None
@@ -462,4 +518,102 @@ fn read_amdgpu_frequency(base: &str) -> Option<f64> {
     let line = text.lines().find(|line| line.contains('*'))?;
     let value = line.split_whitespace().find(|part| part.ends_with("Mhz"))?;
     value.trim_end_matches("Mhz").parse::<f64>().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::util::test_support::Fixture;
+
+    const PROC_STAT: &str = "\
+cpu  111659 1839 41698 5464982 1089583 19950 9086 0 0 0
+cpu0 5259 48 1927 342738 66801 838 2165 0 0 0
+cpu1 6100 51 2003 341002 66120 790 1980 0 0 0
+intr 123456 0 9
+ctxt 987654
+cpufreq 1 2 3 4 5
+";
+
+    #[test]
+    fn aggregate_cpu_line_is_not_a_processor() {
+        let times = parse_cpu_times(PROC_STAT);
+        assert_eq!(times.iter().map(|item| item.id).collect::<Vec<_>>(), [0, 1]);
+        assert_eq!(times[0].idle, 342_738 + 66_801);
+        assert_eq!(times[0].total, 5259 + 48 + 1927 + 342_738 + 66_801 + 838 + 2165);
+    }
+
+    #[test]
+    fn maps_coretemp_labels_to_kernel_core_ids_per_package() {
+        let fixture = Fixture::new("coretemp");
+        for (hwmon, package, core_four) in [("hwmon2", "0", "47000"), ("hwmon10", "1", "61000")] {
+            fixture.write(&format!("hwmon/{hwmon}/name"), "coretemp");
+            fixture.write(&format!("hwmon/{hwmon}/temp1_input"), "54000");
+            fixture.write(
+                &format!("hwmon/{hwmon}/temp1_label"),
+                &format!("Package id {package}"),
+            );
+            fixture.write(&format!("hwmon/{hwmon}/temp6_input"), core_four);
+            fixture.write(&format!("hwmon/{hwmon}/temp6_label"), "Core 4");
+        }
+        fixture.write("hwmon/hwmon3/name", "nvme");
+        fixture.write("hwmon/hwmon3/temp1_input", "31850");
+        fixture.write("hwmon/hwmon3/temp1_label", "Core 4");
+        fixture.write("cpu/cpu2/topology/physical_package_id", "0");
+        fixture.write("cpu/cpu2/topology/core_id", "4");
+
+        let (readings, cores) = read_temperatures(&fixture.path("hwmon"));
+        assert_eq!(readings.len(), 5);
+        assert_eq!(cores.len(), 2);
+        assert_eq!(cores.get(&(0, 4)), Some(&47.0));
+        assert_eq!(cores.get(&(1, 4)), Some(&61.0));
+
+        let key = read_core_key(&fixture.path("cpu"), 2).expect("topology");
+        assert_eq!(cores.get(&key), Some(&47.0));
+        assert_eq!(read_core_key(&fixture.path("cpu"), 3), None);
+    }
+
+    fn close(actual: Option<f64>, expected: f64) -> bool {
+        actual.is_some_and(|value| (value - expected).abs() < 0.01)
+    }
+
+    #[test]
+    fn derives_battery_power_and_energy_from_charge_counters() {
+        let fixture = Fixture::new("battery-charge");
+        fixture.write("BAT1/capacity", "79");
+        fixture.write("BAT1/status", "Discharging");
+        fixture.write("BAT1/voltage_now", "16335000");
+        fixture.write("BAT1/voltage_min_design", "15860000");
+        fixture.write("BAT1/current_now", "-690000");
+        fixture.write("BAT1/charge_now", "3417000");
+
+        let battery = read_battery(&fixture.path("")).expect("battery");
+        assert!(close(battery.power_w, 11.27), "{:?}", battery.power_w);
+        assert!(close(battery.energy_now_wh, 54.19), "{:?}", battery.energy_now_wh);
+    }
+
+    #[test]
+    fn prefers_native_battery_power_and_energy() {
+        let fixture = Fixture::new("battery-energy");
+        fixture.write("BAT0/capacity", "50");
+        fixture.write("BAT0/voltage_now", "12000000");
+        fixture.write("BAT0/power_now", "9500000");
+        fixture.write("BAT0/energy_now", "25000000");
+        fixture.write("BAT0/current_now", "1");
+        fixture.write("BAT0/charge_now", "1");
+
+        let battery = read_battery(&fixture.path("")).expect("battery");
+        assert!(close(battery.power_w, 9.5));
+        assert!(close(battery.energy_now_wh, 25.0));
+    }
+
+    #[test]
+    fn leaves_battery_power_empty_without_counters() {
+        let fixture = Fixture::new("battery-bare");
+        fixture.write("BAT0/capacity", "50");
+        fixture.write("BAT0/current_now", "500000");
+
+        let battery = read_battery(&fixture.path("")).expect("battery");
+        assert_eq!(battery.power_w, None);
+        assert_eq!(battery.energy_now_wh, None);
+    }
 }

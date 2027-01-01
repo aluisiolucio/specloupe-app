@@ -171,3 +171,39 @@ pub fn sorted_dir_names(path: impl AsRef<Path>) -> Vec<String> {
     names.sort();
     names
 }
+
+#[cfg(test)]
+pub mod test_support {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    /// A throwaway sysfs-like tree, removed on drop.
+    pub struct Fixture {
+        root: PathBuf,
+    }
+
+    impl Fixture {
+        pub fn new(name: &str) -> Self {
+            let root = std::env::temp_dir()
+                .join(format!("specloupe-fixture-{}-{name}", std::process::id()));
+            fs::create_dir_all(&root).expect("create fixture");
+            Self { root }
+        }
+
+        pub fn path(&self, relative: impl AsRef<Path>) -> PathBuf {
+            self.root.join(relative)
+        }
+
+        pub fn write(&self, relative: &str, content: &str) {
+            let path = self.path(relative);
+            fs::create_dir_all(path.parent().expect("parent")).expect("create fixture directory");
+            fs::write(path, format!("{content}\n")).expect("write fixture file");
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+}
